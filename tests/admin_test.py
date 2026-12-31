@@ -204,7 +204,7 @@ def test_my_chat_member_updates_track_join_and_leave(app, workdir):
                         "status": status,
                     },
                 },
-            }
+            },
         )
 
     app.bot.process_new_updates([member_update(1, "member")])

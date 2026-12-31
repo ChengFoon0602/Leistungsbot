@@ -39,7 +39,7 @@ _ring_handler = _RingBufferHandler(
     level=logging.INFO,
 )
 _ring_handler.setFormatter(
-    logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"),
 )
 _ring_handler._leistungsbot_ring = True  # type: ignore[attr-defined]
 
@@ -50,7 +50,9 @@ def ensure_ring_handler() -> None:
     if root.level > logging.INFO:
         root.setLevel(logging.INFO)
     with _LOCK:
-        if not any(getattr(h, "_leistungsbot_ring", False) for h in root.handlers):
+        if not any(
+            getattr(h, "_leistungsbot_ring", False) for h in root.handlers
+        ):
             root.addHandler(_ring_handler)
 
 
@@ -74,7 +76,7 @@ def setup_file_logging() -> Path:
         encoding="utf-8",
     )
     handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"),
     )
     handler._leistungsbot_file = True  # type: ignore[attr-defined]
     root.addHandler(handler)

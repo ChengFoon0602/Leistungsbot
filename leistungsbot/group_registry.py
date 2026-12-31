@@ -33,7 +33,11 @@ class GroupRegistry:
         self._lock = threading.Lock()
 
     def _file(self) -> Path:
-        return self.path if self.path is not None else data_dir() / "joined_groups.json"
+        return (
+            self.path
+            if self.path is not None
+            else data_dir() / "joined_groups.json"
+        )
 
     def _read_unlocked(self) -> dict[str, str]:
         path = self._file()
@@ -42,7 +46,9 @@ class GroupRegistry:
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as error:
-            logger.warning("Ignoring unreadable group registry %s: %s", path, error)
+            logger.warning(
+                "Ignoring unreadable group registry %s: %s", path, error
+            )
             return {}
         if isinstance(raw, dict):
             return {str(key): str(value) for key, value in raw.items()}
@@ -79,7 +85,9 @@ class GroupRegistry:
         chat = getattr(update, "chat", None)
         if chat is None or getattr(chat, "type", None) not in GROUP_TYPES:
             return
-        status = getattr(getattr(update, "new_chat_member", None), "status", None)
+        status = getattr(
+            getattr(update, "new_chat_member", None), "status", None
+        )
         chat_id = str(chat.id)
         with self._lock:
             groups = self._read_unlocked()

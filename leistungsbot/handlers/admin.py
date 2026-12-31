@@ -25,7 +25,8 @@ class AdminHandlers:
             if message.from_user.username in lc.config["usernames"]:
                 groups = self.group_registry.groups()
                 lines = [
-                    f"{chat_id} {title}\n" for chat_id, title in sorted(groups.items())
+                    f"{chat_id} {title}\n"
+                    for chat_id, title in sorted(groups.items())
                 ]
                 content = "".join(lines) or "No group chats recorded yet.\n"
                 logger.info("Sending list of %d groups to owner", len(groups))
