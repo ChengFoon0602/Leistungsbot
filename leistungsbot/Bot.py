@@ -29,6 +29,7 @@ from leistungsbot.handlers.callbacks import CallbackHandlers
 from leistungsbot.handlers.general import GeneralHandlers
 from leistungsbot.handlers.history import HistoryHandlers
 from leistungsbot.handlers.jahres import JahresHandlers
+from leistungsbot.handlers.kontakt import KontaktHandlers
 from leistungsbot.handlers.lifecycle import PollLifecycleHandlers
 from leistungsbot.handlers.locations import LocationHandlers
 from leistungsbot.handlers.polls import PollHandlers
@@ -62,6 +63,7 @@ class LeistungsBot(
     AttendanceHandlers,
     VereinHandlers,
     JahresHandlers,
+    KontaktHandlers,
     AdminHandlers,
     CallbackHandlers,
 ):
@@ -109,6 +111,7 @@ class LeistungsBot(
         ("add_member", {"commands": Commands.MITGLIED.names}),
         ("admin_log", {"commands": Commands.ADMINLOG.names}),
         ("rate_location_handler", {"commands": Commands.RATE_LOCATION.names}),
+        ("kontakt", {"commands": Commands.KONTAKT.names}),
         ("show_locations", {"commands": Commands.SHOW_LOCATIONS.names}),
         ("message_command", {"commands": Commands.MESSAGE.names}),
         # No state filter, on purpose. `state="*"` reads as "in any state",
@@ -138,6 +141,25 @@ class LeistungsBot(
         ("remove_location", {"state": LeistungsState.removeLocation}),
         ("search_location", {"state": LeistungsState.searchLocation}),
         ("rate_location", {"state": LeistungsState.rateLocation}),
+        ("contact_message", {"state": LeistungsState.contactMessage}),
+        (
+            "contact_without_text",
+            {
+                "state": LeistungsState.contactMessage,
+                "content_types": [
+                    "photo",
+                    "document",
+                    "voice",
+                    "audio",
+                    "video",
+                    "video_note",
+                    "animation",
+                    "sticker",
+                    "location",
+                    "contact",
+                ],
+            },
+        ),
         (
             "switcheroo_leistungstag_number",
             {"state": LeistungsState.switcherooLeistungstagNumber},
@@ -267,12 +289,10 @@ class LeistungsBot(
             # `@bot.message_handler` defaults content_types to text,
             # `register_message_handler` hands the None straight through and
             # a handler without content types matches every kind of message.
-            # Passing it explicitly keeps these handlers text only.
-            bot.register_message_handler(
-                function,
-                content_types=["text"],
-                **kwargs,
-            )
+            # Passing it explicitly keeps these handlers text only, unless
+            # the table says otherwise.
+            kwargs.setdefault("content_types", ["text"])
+            bot.register_message_handler(function, **kwargs)
 
     def ends_the_conversation(self, handler):
         """! Wraps a command handler so it starts from a clean state
