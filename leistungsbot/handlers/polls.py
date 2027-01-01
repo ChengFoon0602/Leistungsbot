@@ -207,28 +207,51 @@ class PollHandlers:
             )
 
     def cal(self, call):
+        # An exception that leaves a handler stops the polling for a while,
+        # and nobody is told why nothing happens.
+        try:
+            self.process_cal(call)
+        except Exception as error:
+            self.helper.report_error(call.message, error)
+
+    def poller_of(self, call) -> PersistantLeistungsTagPoller | None:
+        """! The poll a button is about, and tells the presser if it is gone
+
+        It is only kept in memory, and the buttons outlive a restart.
+        """
+        poller = self.context_of(call).poller
+        if not poller:
+            self.bot.send_message(
+                call.message.chat.id,
+                "Da is wohl was schiefglaufen, i kann ka poll findn...",
+            )
+        return poller
+
+    def process_cal(self, call) -> None:
         result, key, step = DetailedTelegramCalendar(
             min_date=date.today(),
         ).process(call.data)
         if not result and key:
-            self.helper.bot.edit_message_text(
-                f"Select {LSTEP[step]}",
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=key,
-            )
-        elif result:
-            self.helper.bot.edit_message_text(
-                f"You selected {result}",
-                call.message.chat.id,
-                call.message.message_id,
-            )
-            poller = self.context_of(call).poller
-            if not poller:
-                self.helper.bot.send_message(
-                    call.message.chat_id,
-                    "Da is wohl was schiefglaufen, i kann ka poll findn...",
+            with self.helper.unchanged_is_fine():
+                self.bot.edit_message_text(
+                    f"Select {LSTEP[step]}",
+                    call.message.chat.id,
+                    call.message.message_id,
+                    reply_markup=key,
                 )
+        elif result:
+            first_tap = False
+            with self.helper.unchanged_is_fine():
+                self.bot.edit_message_text(
+                    f"You selected {result}",
+                    call.message.chat.id,
+                    call.message.message_id,
+                )
+                first_tap = True
+            if not first_tap:
+                return
+            poller = self.poller_of(call)
+            if not poller:
                 return
             if (
                 poller.type == LeistungsTyp.NORMAL
@@ -306,8 +329,11 @@ class PollHandlers:
                 )
 
     def process_check_open_hours(self, callback, open_hours_correct):
-        if open_hours_correct:
-            self.remember_scratch(
-                callback,
-                self.context_of(callback).poller.dry_send(),
-            )
+        if not open_hours_correct:
+            # Not `process_cancel`: this poll has left nothing behind yet,
+            # and that would take the presser's other previews with it.
+            self.bot.send_message(callback.message.chat.id, "Halt Stop.")
+            return
+        poller = self.poller_of(callback)
+        if poller:
+            self.remember_scratch(callback, poller.dry_send())
