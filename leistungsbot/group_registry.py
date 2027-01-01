@@ -47,7 +47,9 @@ class GroupRegistry:
             return {}
         except (OSError, ValueError) as error:
             logger.warning(
-                "Ignoring unreadable group registry %s: %s", path, error
+                "Ignoring unreadable group registry %s: %s",
+                path,
+                error,
             )
             return {}
         if isinstance(raw, dict):
@@ -89,7 +91,9 @@ class GroupRegistry:
         if chat is None or getattr(chat, "type", None) not in GROUP_TYPES:
             return
         status = getattr(
-            getattr(update, "new_chat_member", None), "status", None
+            getattr(update, "new_chat_member", None),
+            "status",
+            None,
         )
         chat_id = str(chat.id)
         try:

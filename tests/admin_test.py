@@ -293,7 +293,7 @@ def test_group_registry_write_failure_does_not_block_update_batch(
                     chat_id=-100123,
                     chat_type="supergroup",
                 ),
-            }
+            },
         ),
         telebot.types.Update.de_json(
             {
@@ -303,7 +303,7 @@ def test_group_registry_write_failure_does_not_block_update_batch(
                     chat_id=-100123,
                     chat_type="supergroup",
                 ),
-            }
+            },
         ),
     ]
 
