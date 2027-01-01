@@ -35,17 +35,25 @@ class _RingBufferHandler(logging.Handler):
             _BUFFER.append(line)
 
 
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 _ring_handler = _RingBufferHandler(
     level=logging.INFO,
 )
-_ring_handler.setFormatter(
-    logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"),
-)
+_ring_handler.setFormatter(logging.Formatter(_LOG_FORMAT))
 _ring_handler._leistungsbot_ring = True  # type: ignore[attr-defined]
+
+# Attaching any root handler suppresses logging's lastResort stderr handler,
+# which is what used to make errors visible in `docker logs`. Keep a stderr
+# handler alongside the ring buffer so they still reach the container log.
+# INFO keeps telebot's DEBUG message payloads out of stderr as well.
+_stream_handler = logging.StreamHandler()
+_stream_handler.setLevel(logging.INFO)
+_stream_handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+_stream_handler._leistungsbot_stream = True  # type: ignore[attr-defined]
 
 
 def ensure_ring_handler() -> None:
-    """Attach the in-memory log handler to the root logger once."""
+    """Attach the in-memory and stderr log handlers to the root logger once."""
     root = logging.getLogger()
     if root.level > logging.INFO:
         root.setLevel(logging.INFO)
@@ -54,6 +62,10 @@ def ensure_ring_handler() -> None:
             getattr(h, "_leistungsbot_ring", False) for h in root.handlers
         ):
             root.addHandler(_ring_handler)
+        if not any(
+            getattr(h, "_leistungsbot_stream", False) for h in root.handlers
+        ):
+            root.addHandler(_stream_handler)
 
 
 def setup_file_logging() -> Path:
@@ -75,9 +87,10 @@ def setup_file_logging() -> Path:
         backupCount=3,
         encoding="utf-8",
     )
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"),
-    )
+    # telebot's logger is DEBUG and logs full message text. The file is sent
+    # out by /botlogs, so it must never contain that debug stream.
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
     handler._leistungsbot_file = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     return path

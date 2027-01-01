@@ -73,12 +73,15 @@ class GroupRegistry:
             return
         chat_id = str(chat.id)
         title = getattr(chat, "title", None) or chat_id
-        with self._lock:
-            groups = self._read_unlocked()
-            if groups.get(chat_id) == title:
-                return
-            groups[chat_id] = title
-            self._write_unlocked(groups)
+        try:
+            with self._lock:
+                groups = self._read_unlocked()
+                if groups.get(chat_id) == title:
+                    return
+                groups[chat_id] = title
+                self._write_unlocked(groups)
+        except Exception:
+            logger.exception("Could not save group registry %s", self._file())
 
     def note_chat_member(self, update) -> None:
         """Record joins or removals of the bot itself from `my_chat_member`."""
@@ -89,28 +92,34 @@ class GroupRegistry:
             getattr(update, "new_chat_member", None), "status", None
         )
         chat_id = str(chat.id)
-        with self._lock:
-            groups = self._read_unlocked()
-            if status in ("member", "administrator"):
-                groups[chat_id] = getattr(chat, "title", None) or chat_id
-            elif status in ("left", "kicked"):
-                groups.pop(chat_id, None)
-            else:
-                return
-            self._write_unlocked(groups)
+        try:
+            with self._lock:
+                groups = self._read_unlocked()
+                if status in ("member", "administrator"):
+                    groups[chat_id] = getattr(chat, "title", None) or chat_id
+                elif status in ("left", "kicked"):
+                    groups.pop(chat_id, None)
+                else:
+                    return
+                self._write_unlocked(groups)
+        except Exception:
+            logger.exception("Could not save group registry %s", self._file())
 
     def note_update(self, update) -> None:
         """Record any group activity carried by a `telebot.types.Update`."""
-        message = getattr(update, "message", None) or getattr(
-            update,
-            "edited_message",
-            None,
-        )
-        if message is not None:
-            self.note_message(message)
-        member = getattr(update, "my_chat_member", None)
-        if member is not None:
-            self.note_chat_member(member)
+        try:
+            message = getattr(update, "message", None) or getattr(
+                update,
+                "edited_message",
+                None,
+            )
+            if message is not None:
+                self.note_message(message)
+            member = getattr(update, "my_chat_member", None)
+            if member is not None:
+                self.note_chat_member(member)
+        except Exception:
+            logger.exception("Could not record group registry update")
 
     def groups(self) -> dict[str, str]:
         """Return a snapshot of known group chat ids to titles."""

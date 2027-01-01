@@ -162,9 +162,7 @@ def test_errors_still_reach_stderr_with_capture_enabled(
 ):
     root = logging.getLogger()
     stream_handlers = [
-        h
-        for h in root.handlers
-        if getattr(h, "_leistungsbot_stream", False)
+        h for h in root.handlers if getattr(h, "_leistungsbot_stream", False)
     ]
     assert len(stream_handlers) == 1
     stream_handler = stream_handlers[0]
