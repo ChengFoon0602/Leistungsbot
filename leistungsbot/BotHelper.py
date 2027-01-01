@@ -34,6 +34,11 @@ from leistungsbot.google_place import Places
 from leistungsbot.leistungs_db import LeistungsDB
 from leistungsbot.leistungs_returns import LeistungsReturnCodes
 
+#: What a leistungstag's poll offers. A vote arrives as positions in this
+#: list, so `COMING` has to keep pointing at the yes.
+POLL_OPTIONS = ("Bin dabei", "Keine Zeit")
+COMING = 0
+
 #: How long an unread scratch file is kept before `sweep_rand_files` takes
 #: it. Days rather than hours: the id sits in an inline button, and nothing
 #: stops somebody from scrolling up and pressing it next week.
@@ -170,13 +175,14 @@ class Helper:
             markup.add(KeyboardButton(location[0]))
         return markup
 
+    def rating_choices(self) -> list[str]:
+        """! Every rating there is, 0 to 5 in quarters"""
+        return [self.get_stars(i / 4) for i in range(21)]
+
     def rating_keyboard(self):
         markup = ReplyKeyboardMarkup(row_width=1, one_time_keyboard=True)
-        # hack to allow for .25 rating
-        for i in range(0, 600, 25):
-            markup.add(KeyboardButton(self.get_stars(i / 100)))
-            if i == 500:
-                return markup
+        for stars in self.rating_choices():
+            markup.add(KeyboardButton(stars))
         return markup
 
     def virgine_location_button(self):
@@ -470,7 +476,7 @@ class Helper:
         poll_message = self.bot.send_poll(
             chat_id,
             question,
-            ["Bin dabei", "Keine Zeit"],
+            list(POLL_OPTIONS),
             allows_multiple_answers=False,
             explanation="Soi i da jez a nu erklährn wie ma obstimmt?",
             is_anonymous=False,
@@ -493,6 +499,7 @@ class Helper:
                 poll_message.message_id,
                 venue_id.message_id,
                 int(type),
+                telegram_poll_id=poll_message.poll.id,
             )
             self.db.setLocationVisitedState(location, True)
             self.bot.pin_chat_message(chat_id, poll_message.message_id)
