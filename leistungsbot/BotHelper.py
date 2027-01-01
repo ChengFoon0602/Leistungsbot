@@ -12,6 +12,7 @@ import logging
 import os
 import pickle
 import random
+import re
 import tempfile
 from datetime import date
 from datetime import datetime
@@ -50,6 +51,14 @@ SCRATCH_MAX_AGE = timedelta(days=7)
 
 #: The ids `store_to_rand_file` hands out
 SCRATCH_IDS = range(10000, 100001)
+
+
+#: What telegram answers about somebody it never saw in a chat
+NOT_IN_THERE = re.compile(
+    r"(user|member|participant) not found|PARTICIPANT_ID_INVALID"
+    r"|USER_NOT_PARTICIPANT",
+    re.IGNORECASE,
+)
 
 
 def is_scratch_id(value) -> bool:
@@ -601,18 +610,40 @@ class Helper:
 
     def in_the_leistungschat(self, user_id: int) -> bool:
         try:
-            member = self.bot.get_chat_member(
-                lc.config["leistungschat_id"],
-                user_id,
-            )
+            return self.in_the_chat(lc.config["leistungschat_id"], user_id)
         except ApiTelegramException as error:
             # what telegram says about somebody it never saw in there
             if error.error_code != 400:
                 raise
             return False
+
+    def in_the_chat(self, chat_id, user_id: int) -> bool:
+        """! Raises if the bot cannot find out, in a chat it may not look at"""
+        try:
+            member = self.bot.get_chat_member(chat_id, user_id)
+        except ApiTelegramException as error:
+            if not NOT_IN_THERE.search(error.description):
+                raise
+            return False
         if member.status == "restricted":
             return bool(member.is_member)
         return member.status in ("creator", "administrator", "member")
+
+    def is_banned(self, user_id: int) -> bool:
+        """! Whether the leistungschat keeps somebody out
+
+        That is also what removing a person from a supergroup does.
+        """
+        try:
+            member = self.bot.get_chat_member(
+                lc.config["leistungschat_id"],
+                user_id,
+            )
+        except ApiTelegramException as error:
+            if error.error_code != 400:
+                raise
+            return False
+        return member.status == "kicked"
 
     def sender_has_permission(self, msg):
         """! Whether the author of `msg` may run an admin command
