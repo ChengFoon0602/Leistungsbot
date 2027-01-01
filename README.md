@@ -29,13 +29,27 @@ A leistungstag has a short life, and a command for every step of it:
   pub, `/closepoll` ends it and `/purge` deletes it entirely.
 * afterwards `/rate_location` records what the pub was worth and `/history`
   looks back at what has already happened.
+* the morning after, the admin chat is asked who said yes and did not show up
+  (`/noshow` does the same by hand). In the afternoon whoever was there is
+  asked for a rating.
+* `/statistik` adds it all up - how many leistungstage, the best rated pubs
+  and how many people said they would come. `/statistik 2026` does it for one
+  year.
 
 Three kinds of leistungstag exist - the normal one, the *konkurrenz* poll and
 the *zusatz* poll - which is what `/konkurrenzpoll` and `/zusatzpoll` create.
+A fourth one comes once a year: `/jahrespoll` asks the chat which location of
+the year was the best, `/close_jahrespoll` counts, and the winner hosts the
+*Jahresleistungstag*. With more than ten locations the best rated ones are in
+the poll.
 
 Locations are a list of their own: `/add_location` puts a pub forward,
 `/show_locations` is everything nobody has been to yet, `/remove_location`
-takes one back off the list.
+takes one back off the list. Everybody can vote for the ones they want to go
+to, and a new poll starts with a few suggestions: the most wanted, the closest
+to the last one and the one that has waited longest. Once a month the bot asks
+google which of them have closed for good and stops offering those.
+`/suche` answers whether the group has been somewhere.
 
 A scheduler does the routine part without being asked - a reminder at noon,
 the reservation message on monday, closing the previous poll at seven, and a
@@ -44,7 +58,64 @@ copy of the database to the backup chat on sunday morning.
 `/help` lists the commands the sender is actually allowed to run: public,
 admin of the leistungschat, or one of the `usernames` from the config.
 `leistungsbot/Commands.py` is where that list lives, and it is the same list
-telegram is given for its command menu.
+telegram is given for its command menu. The admin commands are only in the
+menu of admins: in the leistungschat, in the admin group, and in their
+private chat with the bot. Somebody who became an admin, or stopped being
+one, while the bot was running gets the right private menu by sending it
+`/start` or `/help`.
+
+
+### Votes
+
+Every answer to a leistungstag's poll is written to the database, the yes and
+the no, and a retracted one is taken out again. Telegram only reports a vote
+while it happens, so there is nothing to catch up on: polls published before
+the bot learned this stay without votes, including one that is still open
+during the upgrade. A vote in the name of a channel or by an anonymous admin
+does not say who it was, so it is not counted.
+
+What is counted is who *said* they were coming, unless an admin corrected it
+with `/noshow`. Names are only listed in the
+leistungschat itself, anybody asking from somewhere else gets the numbers.
+
+Once the bot knows who votes, its reminders name only the members who have not
+yet, and there is none when everybody has. `/leaderboard` turns attendance,
+ratings and suggestions into points; the rules are in
+`leistungsbot/leistungs_punkte.py`.
+
+
+### Members
+
+Whoever votes or rates becomes a member. Rating, voting on the list
+and adding to it is for people in the leistungschat. `/mitglied` as a reply to somebody's
+message adds them by hand, and `/mitglieder` lists everybody and is where an
+admin marks who has left. `/vorstand` shows who holds which office and
+`/set_vorstand` changes it.
+
+Anybody can write to the admins: `/kontakt` in a private chat with the bot
+passes the next message on to the admin group, at most three per person and
+hour. `https://t.me/<bot>?start=kontakt` starts that directly, and is what the
+website links to.
+
+`/beitreten`, also in a private chat, is how somebody applies to become a
+member; `https://t.me/<bot>?start=beitreten` starts it directly. The
+application is posted in the admin group, where the admins of the leistungschat
+vote on it. It takes more than half of those who are in the admin group, bots
+not counted, and it is turned down once that is out of reach. `/antraege`
+posts the undecided ones again, and after 30 days the applicant may replace
+one. Applications, votes and outcomes are kept in the tables `applications`
+and `application_votes`.
+
+A bot cannot add anybody to a group, so an approved applicant gets a link to
+ask for admission, and the bot lets them in when they do. It works for nobody
+else. They are listed in `/mitglieder` once they are in. Whoever was turned
+down can apply again after 30 days, and an approval nobody used ends after the
+same time. For this the bot has to be an admin of the leistungschat with the
+right to invite users, and with the right to ban users to let somebody back in
+who was removed. It should be an admin of the admin group too, telegram may not
+tell it who is in there otherwise.
+
+What the admins do is written down, `/adminlog` shows the latest entries.
 
 
 ## Running it
@@ -61,12 +132,11 @@ Or from PyPI, if you would rather run it next to something else:
 
 ```bash
 pip install leistungsbot
-LEISTUNGSBOT_CONFIG_FILE=BotConfig.yml python -m leistungsbot
+LEISTUNGSBOT_CONFIG_FILE=BotConfig.yml leistungsbot
 ```
 
-The same line works from a checkout. There is a `leistungsbot` console
-script as well, but it points at a `main` that `leistungsbot/__main__.py`
-does not export - use `python -m` until that is fixed.
+You can also run `LEISTUNGSBOT_CONFIG_FILE=BotConfig.yml python -m leistungsbot`,
+including from a source checkout.
 
 
 ## Configuration
@@ -84,6 +154,7 @@ have to be set:
 | `chat_id` | where errors are reported |
 | `usernames` | who may run the maintenance commands |
 | `sqlite.path` | the database file, `/data/leistungs_db.sqlite` in the image |
+| `reservation_margin` | optional, seats to reserve on top of the yes votes |
 | `backupchat_id` | optional, where `/backup` sends the database |
 | `calendar` | optional, see below |
 
@@ -92,6 +163,14 @@ nesting - `LEISTUNGSBOT_BOT_TOKEN`, `LEISTUNGSBOT_SQLITE__PATH`.
 `LEISTUNGSBOT_CONFIG_FILE` says which file to read; without it the config is
 looked for in the platform's usual place. A handful of the keys have command
 line flags as well, `python -m leistungsbot --help` lists them.
+
+
+### When it hangs
+
+The bot watches itself: when the loop that talks to telegram or the scheduler
+has not moved for ten minutes it reports that to `chat_id` and exits, and
+`restart: always` brings it back. `docker ps` shows the same as the
+container's health.
 
 
 ## Development
@@ -141,10 +220,13 @@ browser on <https://localhost:3001>.
 ## Calendar
 
 The bot can keep a calendar in step with the leistungstage: publishing one
-creates an entry, closing the poll or moving it to another location updates
-that entry, and purging it takes the entry away again. It hangs off the
-database rather than off the commands, so the scheduler closing a poll on
-its own counts too.
+creates an entry, closing the poll, moving it to another location or rating
+that location updates the entry, and purging it takes the entry away again. It
+hangs off the database rather than off the commands, so the scheduler closing a
+poll on its own counts too.
+
+An entry carries the average rating of its location. If the calendar is public
+so are the ratings, which is where the website gets its list of the best pubs.
 
 At every start the bot also walks the whole `leistungstag` table into the
 calendar, oldest first and in a background thread. That is what gets the

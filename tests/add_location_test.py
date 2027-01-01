@@ -99,7 +99,12 @@ def test_approving_writes_the_location(app, db, google):
     support.press(app, select)
 
     support.assert_no_dev_error(app)
-    db.addLocation.assert_called_once_with("place-a", "Bar A")
+    db.addLocation.assert_called_once_with(
+        "place-a",
+        "Bar A",
+        support.ADMIN_USER_ID,
+    )
+    support.assert_said(app, "jetzt auf da Listn")
 
 
 def test_duplicate_location_is_reported(app, db):
@@ -112,6 +117,7 @@ def test_duplicate_location_is_reported(app, db):
 
     support.assert_no_dev_error(app)
     support.assert_said(app, "Des isch scho drin, du deppata!")
+    support.assert_not_said(app, "jetzt auf da Listn")
 
 
 def test_rejecting_offers_the_other_candidates_again(app, db):
@@ -153,3 +159,17 @@ def test_unknown_poll_location_can_be_searched_from_the_poll(app, db):
 
     support.assert_no_dev_error(app)
     support.assert_said(app, "Suach da aus wost willst")
+
+
+def test_afterwards_a_message_is_just_a_message(app, google):
+    """And not the next thing to look for"""
+    payloads = search(app)
+    support.press(app, payloads[0])
+    approve = next(
+        p
+        for p in support.callback_payloads(support.last_markup(app))
+        if "🍻select" in p and p["🍻select"][1] >= 0
+    )
+    support.press(app, approve)
+
+    assert support.state_of(app) is None

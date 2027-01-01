@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from telebot.handler_backends import State
@@ -41,6 +42,8 @@ class LeistungsState(StatesGroup):
     genericLeistungsmessage = State()
     switcherooLeistungstagNumber = State()
     switcherooAlternateLocation = State()
+    contactMessage = State()
+    applicationMessage = State()
 
 
 @dataclass
@@ -57,10 +60,16 @@ class UserContext:
     """
 
     poller: PersistantLeistungsTagPoller | None = None
+    #: The one /switcheroo is moving
     leistungstag: dict | None = None
+    #: The one a rating was asked for. Not the same field: the rating happens
+    #: in the private chat, and a /switcheroo may be open in the group.
+    rating: dict | None = None
     #: Scratch file ids this user has open, see `Helper.store_to_rand_file`.
     #: Only `load_from_rand_file` used to delete one, so a search nobody
     #: approved and a preview somebody rejected stayed in the temp directory
     #: for good. Tracking them here is what lets `process_cancel` clean up
     #: after a workflow that was abandoned rather than finished (#97).
     scratch_ids: set[int] = field(default_factory=set)
+    #: When they wrote to the admins, see `handlers.kontakt`
+    contacted: list[datetime] = field(default_factory=list)

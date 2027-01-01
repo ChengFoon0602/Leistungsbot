@@ -14,6 +14,7 @@ almost everywhere it ran.
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from datetime import datetime
 from unittest.mock import MagicMock
@@ -73,11 +74,18 @@ def test_a_new_file_gets_the_whole_schema(db):
     tables, views = db.getTables()
 
     assert tables == [
+        "admin_log",
+        "application_votes",
+        "applications",
         "leistungstag",
         "location_rating",
+        "location_votes",
         "locations",
         "members",
+        "nomination_options",
+        "nominations",
         "participants",
+        "roles",
     ]
     assert views == [
         "events",
@@ -150,10 +158,34 @@ def test_visited_splits_the_lists(db):
     add_location(db, "Bar A", "place-a")
     add_location(db, "Bar B", "place-b")
 
-    db.setLocationVisitedState("Bar A", True)
+    add_leistungstag(db)
 
     assert db.getVisitedLocations() == [["Bar A", 1]]
     assert db.getVirgineLocations() == [["Bar B", 2]]
+
+
+def test_purging_one_of_two_visits_leaves_the_location_visited(db):
+    """The flag used to be cleared with the first one (#58)."""
+    key = add_location(db)
+    first = add_leistungstag(db, poll_id=1)
+    second = add_leistungstag(db, poll_id=2)
+
+    db.removeLeistungstag(first)
+    assert db.getLocationInfoByKey(key)["visited"] == 1
+
+    db.removeLeistungstag(second)
+    assert db.getLocationInfoByKey(key)["visited"] == 0
+
+
+def test_a_closed_down_location_is_not_offered(db):
+    key = add_location(db)
+
+    db.setLocationClosedDown(key, True)
+    assert db.getVirgineLocations() is None
+    assert [row["closed_down"] for row in db.getLocations()] == [1]
+
+    db.setLocationClosedDown(key, False)
+    assert db.getVirgineLocations() == [["Bar A", key]]
 
 
 def test_a_location_can_be_removed(db):
@@ -171,7 +203,6 @@ def test_a_user_round_trips(db):
     db.addUser(42, 100)
 
     assert db.getUserKey(42) == 1
-    assert db.getUserScore(42) == 0
 
 
 def test_adding_a_user_twice_updates_instead_of_failing(db):
@@ -180,15 +211,6 @@ def test_adding_a_user_twice_updates_instead_of_failing(db):
     db.addUser(42, 101)
 
     assert len(db.getUsers()) == 1
-
-
-def test_a_score_can_be_set(db):
-    db.addUser(42)
-
-    db.setUserScore(42, 7)
-    db.increaseUserScore(42, 3)
-
-    assert db.getUserScore(42) == 10
 
 
 # ────────────────────────────────── ratings ─────────────────────────────────
@@ -382,7 +404,6 @@ def test_switching_moves_the_leistungstag(db):
     a = add_location(db, "Bar A", "place-a")
     b = add_location(db, "Bar B", "place-b")
     key = add_leistungstag(db, "Bar A")
-    db.setLocationVisitedState("Bar A", True)
 
     db.switchLeistungstagLocation(key, a, b)
 
@@ -406,13 +427,123 @@ def test_a_location_still_in_use_stays_visited(db):
 # ──────────────────────────────── participants ──────────────────────────────
 
 
-def test_a_participant_round_trips(db):
+POLL = "5309876543210987654"
+
+
+def add_polled_leistungstag(db) -> int:
     add_location(db)
-    add_leistungstag(db, poll_id=555)
-    db.addUser(42)
+    return db.addLeistungsTag(
+        date(2026, 8, 4),
+        "Bar A",
+        555,
+        554,
+        int(LeistungsTyp.NORMAL),
+        POLL,
+    )
 
-    db.addParticipant(42, 555)
 
-    # one row per participant, each a one column row
-    assert db.getParticipants(1) == [[1]]
+def answers(db) -> list:
+    return db.mydb.execute(
+        'SELECT "member", "event", "coming" FROM "participants";',
+    ).fetchall()
+
+
+def test_a_yes_makes_a_member_and_a_participant(db):
+    key = add_polled_leistungstag(db)
+
+    assert db.recordVote(POLL, 42, "Alma", True)
+
+    assert db.getParticipants(key) == [[1]]
     assert db.getLatestParticipants() == [[1]]
+    assert db.getUserKey(42) == 1
+
+
+def test_a_no_is_written_down_but_does_not_participate(db):
+    key = add_polled_leistungstag(db)
+
+    db.recordVote(POLL, 42, "Alma", False)
+
+    assert answers(db) == [(1, key, 0)]
+    assert db.getParticipants(key) is None
+
+
+def test_changing_ones_mind_replaces_the_answer(db):
+    key = add_polled_leistungstag(db)
+
+    db.recordVote(POLL, 42, "Alma", True)
+    db.recordVote(POLL, 42, "Alma", False)
+    assert answers(db) == [(1, key, 0)]
+
+    db.recordVote(POLL, 42, "Alma", None)
+    assert answers(db) == []
+
+
+def test_a_vote_on_an_unknown_poll_leaves_no_trace(db):
+    add_polled_leistungstag(db)
+
+    assert not db.recordVote("a preview", 42, "Alma", True)
+
+    assert answers(db) == []
+    assert db.getUserKey(42) is None
+
+
+def test_voting_keeps_what_rating_knows_about_a_member(db):
+    add_polled_leistungstag(db)
+    db.addUser(42, 100)
+
+    db.recordVote(POLL, 42, "Alma", True)
+
+    assert db.mydb.execute(
+        'SELECT "chat_id", "name" FROM "members";',
+    ).fetchall() == [(100, "Alma")]
+
+
+def test_a_leistungstag_with_votes_can_be_purged(db):
+    key = add_polled_leistungstag(db)
+    db.recordVote(POLL, 42, "Alma", True)
+
+    db.removeLeistungstag(key)
+
+    assert db.getLeistungstag(key) is None
+    assert answers(db) == []
+
+
+def test_an_older_database_gets_the_new_columns(db, tmp_path):
+    """One from before votes were recorded, with something in it."""
+    key = add_polled_leistungstag(db)
+    for table, column in (
+        ("members", "name"),
+        ("leistungstag", "telegram_poll_id"),
+        ("participants", "coming"),
+    ):
+        db.mydb.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}";')
+    db.mydb.close()
+
+    for _ in range(2):
+        assert db.connect()
+
+    assert db.getLeistungstag(key)["telegram_poll_id"] is None
+    assert db.getLeistungstag(key)["poll_id"] == 555
+    db.mydb.execute(
+        'UPDATE "leistungstag" SET "telegram_poll_id" = ?;',
+        (POLL,),
+    )
+    assert db.recordVote(POLL, 42, "Alma", True)
+
+
+def test_threads_do_not_share_a_connection(db):
+    """telebot runs handlers on several, sqlite refuses a shared one."""
+    add_polled_leistungstag(db)
+    mine = db.mydb
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        recorded = list(
+            pool.map(
+                lambda user: db.recordVote(POLL, user, f"U{user}", True),
+                range(1, 41),
+            ),
+        )
+
+    assert all(recorded)
+    assert len(answers(db)) == 40
+    assert db.mydb is mine

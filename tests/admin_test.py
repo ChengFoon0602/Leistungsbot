@@ -14,6 +14,7 @@ empty working directory and never pre-seed `joined_groups.txt` or
 
 from __future__ import annotations
 
+import io
 import logging
 
 import pytest
@@ -129,6 +130,56 @@ def test_botlogs_is_refused_to_a_stranger(app, workdir):
     assert not app.bot.send_document.called
 
 
+def test_log_file_ignores_debug_chat_messages(
+    app,
+    workdir,
+    clean_file_logs,
+):
+    import telebot
+
+    assert telebot.logger.isEnabledFor(logging.DEBUG)
+    path = log_capture.setup_file_logging()
+    file_handler = next(
+        h
+        for h in logging.getLogger().handlers
+        if getattr(h, "_leistungsbot_file", False)
+    )
+    assert file_handler.level == logging.INFO
+
+    telebot.logger.debug("SECRET-CHAT-TEXT-123")
+    logging.getLogger("leistungsbot-test").info("kept-info-456")
+    file_handler.flush()
+
+    content = path.read_text(encoding="utf-8")
+    assert "SECRET-CHAT-TEXT-123" not in content
+    assert "kept-info-456" in content
+
+
+def test_errors_still_reach_stderr_with_capture_enabled(
+    app,
+    workdir,
+    monkeypatch,
+):
+    root = logging.getLogger()
+    stream_handlers = [
+        h
+        for h in root.handlers
+        if getattr(h, "_leistungsbot_stream", False)
+    ]
+    assert len(stream_handlers) == 1
+    stream_handler = stream_handlers[0]
+    assert stream_handler.level == logging.INFO
+
+    stream = io.StringIO()
+    monkeypatch.setattr(stream_handler, "stream", stream)
+    logging.getLogger("leistungsbot-test").error("visible-error-789")
+    logging.getLogger("telebot").debug("hidden-debug-chat-000")
+
+    output = stream.getvalue()
+    assert "visible-error-789" in output
+    assert "hidden-debug-chat-000" not in output
+
+
 # --- /showIds -----------------------------------------------------------
 
 
@@ -165,6 +216,11 @@ def test_show_ids_is_refused_to_a_stranger(app, workdir):
 
     support.assert_said(app, "You Are Not Allowed To Use This Command")
     assert not app.bot.send_document.called
+
+
+def test_show_ids_answers_to_the_name_in_the_menu(app, workdir):
+    support.send_command(app, "/show_ids", username=STRANGER)
+    support.assert_said(app, "You Are Not Allowed To Use This Command")
 
 
 def test_show_ids_without_known_groups_still_sends_a_list(app, workdir):
@@ -212,6 +268,74 @@ def test_my_chat_member_updates_track_join_and_leave(app, workdir):
 
     app.bot.process_new_updates([member_update(2, "kicked")])
     assert "-100999" not in app.group_registry.groups()
+
+
+# --- group registry failures ---------------------------------------------
+
+
+def test_group_registry_write_failure_does_not_block_update_batch(
+    app,
+    workdir,
+    monkeypatch,
+    caplog,
+):
+    import telebot
+
+    def fail_write(self, groups):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(GroupRegistry, "_write_unlocked", fail_write)
+    app.group_registry = GroupRegistry()
+    updates = [
+        telebot.types.Update.de_json(
+            {
+                "update_id": 1,
+                "message": support.message_payload(
+                    "hello",
+                    chat_id=-100123,
+                    chat_type="supergroup",
+                ),
+            }
+        ),
+        telebot.types.Update.de_json(
+            {
+                "update_id": 2,
+                "message": support.message_payload(
+                    "/stats",
+                    chat_id=-100123,
+                    chat_type="supergroup",
+                ),
+            }
+        ),
+    ]
+
+    app.bot.process_new_updates(updates)
+
+    support.assert_said(app, "Number of polls Made: 41")
+    assert "Could not save group registry" in caplog.text
+
+
+def test_group_registry_write_failure_does_not_block_direct_message(
+    app,
+    workdir,
+    monkeypatch,
+    caplog,
+):
+    def fail_write(self, groups):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(GroupRegistry, "_write_unlocked", fail_write)
+    app.group_registry = GroupRegistry()
+
+    support.send_command(
+        app,
+        "/stats",
+        chat_id=-100124,
+        chat_type="supergroup",
+    )
+
+    support.assert_said(app, "Number of polls Made: 41")
+    assert "Could not save group registry" in caplog.text
 
 
 # --- /backup ------------------------------------------------------------

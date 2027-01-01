@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+from datetime import date
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
+from telebot.apihelper import ApiTelegramException
 
 from leistungsbot.BotHelper import LeistungsTyp
 from leistungsbot.google_place import Openness
@@ -185,6 +188,7 @@ def test_aborting_the_open_hours_sends_nothing(app, google):
     support.press(app, {"🍻open_hours_checked": False})
 
     support.assert_no_dev_error(app)
+    support.assert_said(app, "Halt Stop.")
     app.bot.send_poll.assert_not_called()
 
 
@@ -204,7 +208,6 @@ def test_publishing_stores_the_leistungstag(app, db):
     assert type_ == int(LeistungsTyp.NORMAL)
     assert date.weekday() == 1
 
-    db.setLocationVisitedState.assert_called_once_with("Bar A", True)
     app.bot.pin_chat_message.assert_called_once_with(
         support.LEISTUNGSCHAT_ID,
         POLL_MESSAGE_ID,
@@ -230,3 +233,81 @@ def test_cancel_clears_the_state(app):
     support.assert_no_dev_error(app)
     support.assert_said(app, "Halt Stop.")
     assert support.state_of(app) is None
+
+
+@pytest.mark.parametrize(
+    "button",
+    [{"🍻poll_date": "05.01.2027"}, {"🍻open_hours_checked": True}],
+)
+def test_buttons_from_before_a_restart_say_so(app, button):
+    support.press(app, button)
+
+    support.assert_no_dev_error(app)
+    support.assert_said(app, "i kann ka poll findn")
+    app.bot.send_poll.assert_not_called()
+
+
+def pick_another_date(app) -> None:
+    support.press(app, {"🍻poll_date": None})
+    support.pick_calendar_date(
+        app,
+        date.today().replace(year=date.today().year + 1, month=3, day=15),
+    )
+
+
+def test_a_calendar_from_before_a_restart_says_so(app):
+    # nobody has started a poll, as far as the bot remembers
+    pick_another_date(app)
+
+    support.assert_no_dev_error(app)
+    support.assert_said(app, "i kann ka poll findn")
+
+
+def test_a_failure_behind_the_calendar_is_reported(app, google, monkeypatch):
+    monkeypatch.setattr("leistungsbot.handlers.polls.time.sleep", lambda s: 0)
+    google.checkOpenHours.side_effect = RuntimeError("google is down")
+    start_poll(app)
+
+    pick_another_date(app)
+
+    support.assert_said(app, "Hi Devs")
+
+
+def test_aborting_leaves_an_earlier_preview_alone(app, db, google):
+    token = dry_run(app)
+    google.checkOpenHours.return_value = (Openness.CLOSED, "Di: zua")
+    support.press(app, {"🍻poll_date": start_poll(app, "Bar B")})
+
+    support.press(app, {"🍻open_hours_checked": False})
+    support.press(app, {"🍻publish": token})
+
+    support.assert_no_dev_error(app)
+    db.addLeistungsTag.assert_called_once()
+
+
+def test_a_double_tap_on_the_calendar_does_nothing(app, monkeypatch):
+    monkeypatch.setattr("leistungsbot.handlers.polls.time.sleep", lambda s: 0)
+    taps = []
+    press_raw = support.press_raw
+
+    def tap(app, data):
+        taps.append(data)
+        return press_raw(app, data)
+
+    monkeypatch.setattr(support, "press_raw", tap)
+    start_poll(app)
+    pick_another_date(app)
+    app.bot.edit_message_text.side_effect = ApiTelegramException(
+        "editMessageText",
+        MagicMock(),
+        {
+            "error_code": 400,
+            "description": "Bad Request: message is not modified",
+        },
+    )
+
+    for data in list(taps):
+        press_raw(app, data)
+
+    support.assert_no_dev_error(app)
+    app.bot.send_poll.assert_called_once()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import functools
 import logging
+import os
 import threading
 from datetime import datetime
 
@@ -18,18 +19,26 @@ from telebot.storage import StateMemoryStorage
 from telegram_bot_calendar import DetailedTelegramCalendar
 
 from leistungsbot import Commands
+from leistungsbot import health
 from leistungsbot import leistungs_config as lc
 from leistungsbot import log_capture
 from leistungsbot.BotHelper import Helper
 from leistungsbot.BotScheduler import Scheduler
 from leistungsbot.group_registry import GroupRegistry
 from leistungsbot.handlers.admin import AdminHandlers
+from leistungsbot.handlers.attendance import AttendanceHandlers
+from leistungsbot.handlers.beitritt import BeitrittHandlers
 from leistungsbot.handlers.callbacks import CallbackHandlers
 from leistungsbot.handlers.general import GeneralHandlers
 from leistungsbot.handlers.history import HistoryHandlers
+from leistungsbot.handlers.jahres import JahresHandlers
+from leistungsbot.handlers.kontakt import KontaktHandlers
 from leistungsbot.handlers.lifecycle import PollLifecycleHandlers
 from leistungsbot.handlers.locations import LocationHandlers
 from leistungsbot.handlers.polls import PollHandlers
+from leistungsbot.handlers.statistik import StatistikHandlers
+from leistungsbot.handlers.verein import VereinHandlers
+from leistungsbot.handlers.votes import VoteHandlers
 from leistungsbot.states import LeistungsState
 from leistungsbot.states import UserContext
 
@@ -45,6 +54,20 @@ state_storage = StateMemoryStorage()  # you can init here another storage
 logger = telebot.logger
 telebot.logger.setLevel(logging.DEBUG)  # Outputs debug messages to console.
 
+#: What people send when they were asked for a message
+NOT_TEXT = (
+    "photo",
+    "document",
+    "voice",
+    "audio",
+    "video",
+    "video_note",
+    "animation",
+    "sticker",
+    "location",
+    "contact",
+)
+
 
 class LeistungsBot(
     GeneralHandlers,
@@ -52,6 +75,13 @@ class LeistungsBot(
     PollLifecycleHandlers,
     LocationHandlers,
     HistoryHandlers,
+    StatistikHandlers,
+    VoteHandlers,
+    AttendanceHandlers,
+    VereinHandlers,
+    JahresHandlers,
+    KontaktHandlers,
+    BeitrittHandlers,
     AdminHandlers,
     CallbackHandlers,
 ):
@@ -76,6 +106,8 @@ class LeistungsBot(
         ("poll_now", {"commands": Commands.LEISTUNGSPOLL.names}),
         ("zusatz_poll", {"commands": Commands.ZUSATZPOLL.names}),
         ("konkurrenz_poll", {"commands": Commands.KONKURRENZPOLL.names}),
+        ("jahres_poll", {"commands": Commands.JAHRESPOLL.names}),
+        ("close_jahres_poll", {"commands": Commands.CLOSE_JAHRESPOLL.names}),
         ("send_reminder", {"commands": Commands.SENDREMINDER.names}),
         ("close_poll", {"commands": Commands.CLOSEPOLL.names}),
         ("sneaky_close_poll", {"commands": Commands.SNEAKY_CLOSEPOLL.names}),
@@ -87,9 +119,22 @@ class LeistungsBot(
             {"commands": Commands.REMOVE_LOCATION.names},
         ),
         ("history", {"commands": Commands.HISTORY.names}),
+        ("search_history", {"commands": Commands.SUCHE.names}),
+        ("statistik", {"commands": Commands.STATISTIK.names}),
+        ("leaderboard", {"commands": Commands.LEADERBOARD.names}),
+        ("noshow", {"commands": Commands.NOSHOW.names}),
+        ("vorstand", {"commands": Commands.VORSTAND.names}),
+        ("set_vorstand", {"commands": Commands.SET_VORSTAND.names}),
+        ("members", {"commands": Commands.MITGLIEDER.names}),
+        ("add_member", {"commands": Commands.MITGLIED.names}),
+        ("applications", {"commands": Commands.ANTRAEGE.names}),
+        ("admin_log", {"commands": Commands.ADMINLOG.names}),
         ("rate_location_handler", {"commands": Commands.RATE_LOCATION.names}),
+        ("kontakt", {"commands": Commands.KONTAKT.names}),
+        ("beitreten", {"commands": Commands.BEITRETEN.names}),
         ("show_locations", {"commands": Commands.SHOW_LOCATIONS.names}),
         ("message_command", {"commands": Commands.MESSAGE.names}),
+        ("newcomers", {"content_types": ["new_chat_members"]}),
         # No state filter, on purpose. `state="*"` reads as "in any state",
         # but telebot's StateFilter answers it with
         # `text == "*" and user_state is not None` - so it matches every
@@ -117,6 +162,25 @@ class LeistungsBot(
         ("remove_location", {"state": LeistungsState.removeLocation}),
         ("search_location", {"state": LeistungsState.searchLocation}),
         ("rate_location", {"state": LeistungsState.rateLocation}),
+        ("contact_message", {"state": LeistungsState.contactMessage}),
+        (
+            "contact_without_text",
+            {
+                "state": LeistungsState.contactMessage,
+                "content_types": NOT_TEXT,
+            },
+        ),
+        (
+            "application_message",
+            {"state": LeistungsState.applicationMessage},
+        ),
+        (
+            "contact_without_text",
+            {
+                "state": LeistungsState.applicationMessage,
+                "content_types": NOT_TEXT,
+            },
+        ),
         (
             "switcheroo_leistungstag_number",
             {"state": LeistungsState.switcherooLeistungstagNumber},
@@ -256,6 +320,14 @@ class LeistungsBot(
             func=None,
         )
 
+        bot.register_chat_join_request_handler(self.join_request)
+
+        # Not `register_poll_answer_handler`: that hands every vote to a pool
+        # of threads, and a vote carries nothing that says which one came
+        # first. Changing your mind is two votes in a row, so they have to be
+        # written in the order telegram delivered them.
+        bot.process_new_poll_answer = self.poll_answers
+
         for handler, kwargs in self.MESSAGE_HANDLERS:
             function = getattr(self, handler)
             kwargs = dict(kwargs)
@@ -266,12 +338,10 @@ class LeistungsBot(
             # `@bot.message_handler` defaults content_types to text,
             # `register_message_handler` hands the None straight through and
             # a handler without content types matches every kind of message.
-            # Passing it explicitly keeps these handlers text only.
-            bot.register_message_handler(
-                function,
-                content_types=["text"],
-                **kwargs,
-            )
+            # Passing it explicitly keeps these handlers text only, unless
+            # the table says otherwise.
+            kwargs.setdefault("content_types", ["text"])
+            bot.register_message_handler(function, **kwargs)
 
     def ends_the_conversation(self, handler):
         """! Wraps a command handler so it starts from a clean state
@@ -328,6 +398,50 @@ class LeistungsBot(
         )
         thread.start()
         return thread
+
+    def watch_polling(self, watchdog: health.Watchdog) -> None:
+        """! Counts every round of the polling as a beat
+
+        Telebot keeps its loop to itself, but the loop goes through
+        `get_updates`. It returns at least every 20 seconds, with an empty
+        list when nothing happened, and raises when telegram is out of reach.
+        Both are a beat: telebot goes on trying during an outage, and a
+        restart would not end it.
+        """
+        get_updates = self.bot.get_updates
+
+        @functools.wraps(get_updates)
+        def watched(*args, **kwargs):
+            try:
+                return get_updates(*args, **kwargs)
+            finally:
+                watchdog.beat("polling")
+
+        self.bot.get_updates = watched
+
+    def on_hang(self, stuck: list[str]) -> None:
+        """! Ends the process, so that docker starts a new one
+
+        `restart: always` only helps against a bot that is gone, and docker
+        does nothing about one it has found to be unhealthy.
+        """
+        logging.critical("no sign of life from %s", ", ".join(stuck))
+        try:
+            self.bot.send_message(
+                lc.config["chat_id"],
+                "Hi Devs!!\nI häng, nix mehr ghört von: "
+                f"{', '.join(stuck)}. I start mi neich.",
+            )
+        except Exception:
+            logging.exception("could not tell the devs about the hang")
+        # not sys.exit: that waits for the threads, and one of them is stuck
+        os._exit(1)
+
+    def start_watchdog(self) -> None:
+        watchdog = health.Watchdog(self.on_hang)
+        self.watch_polling(watchdog)
+        self.scheduler.on_tick = lambda: watchdog.beat("scheduler")
+        watchdog.start()
 
     def infinite_poll(self):
         self.bot.infinity_polling()
@@ -392,4 +506,5 @@ def main():
     lb.publish_commands()
     lb.sweep_scratch_files()
     lb.sync_calendar()
+    lb.start_watchdog()
     lb.infinite_poll()

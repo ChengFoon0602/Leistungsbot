@@ -161,6 +161,12 @@ class PollLifecycleHandlers:
             self.helper.report_error(message, error)
 
     def switcheroo(self, message: telebot.types.Message) -> None:
+        try:
+            self.start_switcheroo(message)
+        except Exception as error:
+            self.helper.report_error(message, error)
+
+    def start_switcheroo(self, message: telebot.types.Message) -> None:
         if not self.helper.sender_has_permission(message):
             self.bot.reply_to(
                 message,
@@ -179,6 +185,15 @@ class PollLifecycleHandlers:
         )
 
     def switcheroo_leistungstag_number(
+        self,
+        message: telebot.types.Message,
+    ) -> None:
+        try:
+            self.process_leistungstag_number(message)
+        except Exception as error:
+            self.helper.report_error(message, error)
+
+    def process_leistungstag_number(
         self,
         message: telebot.types.Message,
     ) -> None:
@@ -218,6 +233,15 @@ class PollLifecycleHandlers:
         self,
         message: telebot.types.Message,
     ) -> None:
+        try:
+            self.process_alternate_location(message)
+        except Exception as error:
+            self.helper.report_error(message, error)
+
+    def process_alternate_location(
+        self,
+        message: telebot.types.Message,
+    ) -> None:
         context = self.context_of(message)
         if context.leistungstag is None:
             self.bot.send_message(
@@ -250,9 +274,16 @@ class PollLifecycleHandlers:
                 lt["location"],
                 info["key"],
             )
+            self.helper.log_action(
+                message.from_user,
+                "switcheroo",
+                lt["key"],
+                old=self.helper.db.getLocationName(lt["location"]),
+                new=info["name"],
+            )
 
             self.bot.send_message(
-                message.from_user.id,
+                message.chat.id,
                 f"Ok, donn gemma am {lt['date'].strftime('%d.%m.%Y')} ins {info['name']}",
             )
             self.bot.delete_state(message.from_user.id, message.chat.id)
@@ -264,7 +295,7 @@ class PollLifecycleHandlers:
         message,
         leistungstag_key,
         user_id: int | None = None,
-    ) -> None:
+    ) -> bool:
         """! Sends the reminder for `leistungstag_key`
 
         @param message Where to answer
@@ -274,6 +305,8 @@ class PollLifecycleHandlers:
         `user_id` has to be passed from a callback: the message the button
         sits on was sent by the bot, so checking its author asks whether the
         bot is an administrator. See #99.
+
+        @returns Whether a reminder went out
         """
         if user_id is None:
             user_id = message.from_user.id
@@ -282,15 +315,20 @@ class PollLifecycleHandlers:
                 message,
                 "Diese Funktion ist nicht für den Pöbel gedacht.",
             )
-            return
+            return False
 
         leistungstag = self.helper.db.getLeistungstag(leistungstag_key)
-        self.bot.send_message(
-            lc.config["leistungschat_id"],
+        if not self.helper.remind(
+            leistungstag,
             "Reminder. Morgen wird reserviert. Letzte Chance zum Abstimmen 🗳️",
-            reply_to_message_id=leistungstag["poll_id"],
-        )
+        ):
+            self.bot.send_message(
+                message.chat.id,
+                "Do hom scho olle obgstimmt, do brauchts kan Reminder.",
+            )
+            return False
         self.bot.send_message(message.chat.id, "Da Reminder is draußen!")
+        return True
 
     def process_closepoll(
         self,

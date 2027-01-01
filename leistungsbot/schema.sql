@@ -9,17 +9,28 @@
 -- documentation and read back as `datetime.date` / `datetime.datetime` by
 -- LeistungsDB.convert. Identifiers stay quoted because `key`, `left` and
 -- `google-place-id` are either keywords or contain a hyphen.
+--
+-- `IF NOT EXISTS` leaves a table that is already there alone, so a column
+-- added to one of these also has to go into ADDED_COLUMNS in
+-- leistungs_db.py. For the same reason nothing else in this file may refer
+-- to such a column: on an old database it does not exist yet at this point.
 
 CREATE TABLE IF NOT EXISTS "locations" (
   "key"             INTEGER PRIMARY KEY AUTOINCREMENT,
   "name"            TEXT    NOT NULL UNIQUE,
   "google-place-id" TEXT    NOT NULL,
+  -- unused since #58, LeistungsDB asks the leistungstage instead
   "visited"         INTEGER NOT NULL DEFAULT 0,
   "address"         TEXT    NOT NULL,
   "phone"           TEXT,
   "url"             TEXT    NOT NULL,
   "lng"             REAL    NOT NULL,
-  "lat"             REAL    NOT NULL
+  "lat"             REAL    NOT NULL,
+  -- out of business, according to google
+  "closed_down"     INTEGER NOT NULL DEFAULT 0,
+  -- who put it on the list, a telegram user id, and when
+  "added_by"        INTEGER,
+  "added_at"        TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS "members" (
@@ -28,9 +39,12 @@ CREATE TABLE IF NOT EXISTS "members" (
   "chat_id" INTEGER   UNIQUE,
   "score"   INTEGER   NOT NULL DEFAULT 0,
   "joined"  TIMESTAMP NOT NULL,
-  "left"    TIMESTAMP
+  "left"    TIMESTAMP,
+  "name"    TEXT
 );
 
+-- `poll_id` is the id of the *message* the poll sits in, `telegram_poll_id`
+-- the id of the poll itself. A vote only carries the latter.
 CREATE TABLE IF NOT EXISTS "leistungstag" (
   "key"      INTEGER PRIMARY KEY AUTOINCREMENT,
   "location" INTEGER NOT NULL REFERENCES "locations" ("key"),
@@ -38,11 +52,40 @@ CREATE TABLE IF NOT EXISTS "leistungstag" (
   "poll_id"  INTEGER NOT NULL,
   "venue_id" INTEGER NOT NULL,
   "type"     INTEGER NOT NULL,
-  "closed"   INTEGER NOT NULL DEFAULT 0
+  "closed"   INTEGER NOT NULL DEFAULT 0,
+  "telegram_poll_id" TEXT,
+  -- whether somebody has called the place
+  "reserved" INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS "leistungstag_location"
   ON "leistungstag" ("location");
+
+-- Who wants to go to a location on the list
+CREATE TABLE IF NOT EXISTS "location_votes" (
+  "location" INTEGER NOT NULL REFERENCES "locations" ("key"),
+  "member"   INTEGER NOT NULL REFERENCES "members" ("key"),
+  PRIMARY KEY ("location", "member")
+);
+
+-- The poll about where the Jahresleistungstag goes. Not a leistungstag: it
+-- has no location and no date, those are what it is for.
+CREATE TABLE IF NOT EXISTS "nominations" (
+  "key"     INTEGER   PRIMARY KEY AUTOINCREMENT,
+  "year"    INTEGER   NOT NULL,
+  "poll_id" INTEGER   NOT NULL,
+  "created" TIMESTAMP NOT NULL,
+  "closed"  INTEGER   NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS "nomination_options" (
+  "nomination" INTEGER NOT NULL REFERENCES "nominations" ("key"),
+  "position"   INTEGER NOT NULL,
+  "location"   INTEGER NOT NULL REFERENCES "locations" ("key"),
+  -- known once the poll is closed
+  "votes"      INTEGER,
+  PRIMARY KEY ("nomination", "position")
+);
 
 CREATE TABLE IF NOT EXISTS "location_rating" (
   "key"      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,16 +98,74 @@ CREATE TABLE IF NOT EXISTS "location_rating" (
 CREATE INDEX IF NOT EXISTS "location_rating_member"
   ON "location_rating" ("member");
 
+-- One row per member who answered the poll, whatever the answer was: no row
+-- means "has not voted", which is not the same as "said no".
 CREATE TABLE IF NOT EXISTS "participants" (
   "key"    INTEGER PRIMARY KEY AUTOINCREMENT,
   "member" INTEGER NOT NULL REFERENCES "members" ("key"),
-  "event"  INTEGER NOT NULL REFERENCES "leistungstag" ("key")
+  "event"  INTEGER NOT NULL REFERENCES "leistungstag" ("key"),
+  "coming" INTEGER NOT NULL DEFAULT 1,
+  -- what an admin said afterwards, if one did: 0 for a no-show, 1 for
+  -- somebody who came without saying so
+  "attended" INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS "participants_member"
   ON "participants" ("member");
 CREATE INDEX IF NOT EXISTS "participants_event"
   ON "participants" ("event");
+
+-- "role" is a leistungsbot.verein.Role. Nobody is overwritten, so this also
+-- says who it used to be.
+CREATE TABLE IF NOT EXISTS "roles" (
+  "key"    INTEGER PRIMARY KEY AUTOINCREMENT,
+  "member" INTEGER NOT NULL REFERENCES "members" ("key"),
+  "role"   INTEGER NOT NULL,
+  "since"  DATE    NOT NULL,
+  "until"  DATE
+);
+
+-- People who want to become a member. They only get a row in `members` once
+-- they are in the leistungschat. "status" is a
+-- leistungsbot.db_applications.Status.
+CREATE TABLE IF NOT EXISTS "applications" (
+  "key"      INTEGER   PRIMARY KEY AUTOINCREMENT,
+  "user_id"  INTEGER   NOT NULL,
+  "name"     TEXT      NOT NULL,
+  "username" TEXT,
+  "text"     TEXT      NOT NULL,
+  "status"   TEXT      NOT NULL,
+  "created"  TIMESTAMP NOT NULL,
+  "decided"  TIMESTAMP,
+  -- whether an earlier ban is out of the way. A later one is there to stay.
+  "ban_lifted" INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "applications_open"
+  ON "applications" ("user_id") WHERE "status" = 'open';
+
+CREATE TABLE IF NOT EXISTS "application_votes" (
+  "application" INTEGER   NOT NULL REFERENCES "applications" ("key"),
+  -- the admin, who need not be in `members`
+  "user_id"     INTEGER   NOT NULL,
+  "name"        TEXT      NOT NULL,
+  "approve"     INTEGER   NOT NULL,
+  "at"          TIMESTAMP NOT NULL,
+  PRIMARY KEY ("application", "user_id")
+);
+
+-- No foreign keys, on purpose: an entry outlives what it is about.
+CREATE TABLE IF NOT EXISTS "admin_log" (
+  "key"          INTEGER   PRIMARY KEY AUTOINCREMENT,
+  "at"           TIMESTAMP NOT NULL,
+  -- NULL for the scheduler
+  "user_id"      INTEGER,
+  "name"         TEXT,
+  "action"       TEXT      NOT NULL,
+  "leistungstag" INTEGER,
+  -- json
+  "details"      TEXT      NOT NULL
+);
 
 -- `row_number() over (...)` needs SQLite 3.25, which every supported python
 -- ships. MariaDB's timestamp(date, time) becomes datetime() over the

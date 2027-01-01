@@ -53,11 +53,17 @@ _API_METHODS = {
     "get_chat_member",
     "get_me",
     "set_my_commands",
+    "delete_my_commands",
+    "get_chat_administrators",
+    "create_chat_invite_link",
+    "approve_chat_join_request",
+    "unban_chat_member",
 }
 
 SNAPSHOT = b"SQLite format 3\x00-- test snapshot"
 
 POLL_MESSAGE_ID = 555
+TELEGRAM_POLL_ID = "5309876543210987654"
 VENUE_MESSAGE_ID = 554
 
 LOCATION_A = {
@@ -156,6 +162,10 @@ def db() -> MagicMock:
     db.getHistory.return_value = [make_leistungstag()]
     db.getOpenLeistungsTag.return_value = [make_leistungstag()]
     db.getLeistungstag.side_effect = lambda key: make_leistungstag(key=key)
+    # without suggestions, so that the keyboards stay predictable
+    db.getWishlist.return_value = []
+    db.getMissingVoters.return_value = None
+    db.getParticipants.return_value = None
     db.getLeistungsTags.return_value = [make_leistungstag()]
     db.getLeistungstageByDate.return_value = [make_leistungstag()]
     db.getLeistungstagByNumber.side_effect = lambda number: make_leistungstag(
@@ -246,7 +256,10 @@ def app(monkeypatch, db, google, tmp_path):
             MagicMock(name=name, side_effect=recorder(name)),
         )
 
-    lb.bot.send_poll.return_value = MagicMock(message_id=POLL_MESSAGE_ID)
+    lb.bot.send_poll.return_value = MagicMock(
+        message_id=POLL_MESSAGE_ID,
+        poll=MagicMock(id=TELEGRAM_POLL_ID),
+    )
     lb.bot.send_venue.return_value = MagicMock(message_id=VENUE_MESSAGE_ID)
 
     # Who telegram calls an administrator of the leistungschat, per user id.
@@ -255,21 +268,32 @@ def app(monkeypatch, db, google, tmp_path):
     # check aimed at the bot instead of at the presser passes for anyone.
     # Everybody is an admin unless a test says otherwise, the bot included.
     plebs: set[int] = set()
+    # And who is not in it at all.
+    strangers: set[int] = set()
+    # Or was thrown out.
+    banned: set[int] = set()
     record = recorder("get_chat_member")
 
     def chat_member(chat_id, user_id):
         record(chat_id, user_id)
+        if user_id in banned:
+            return MagicMock(status="kicked")
+        if user_id in strangers:
+            return MagicMock(status="left")
         return MagicMock(
             status="member" if user_id in plebs else "administrator",
         )
 
     lb.bot.get_chat_member.side_effect = chat_member
+    lb.bot.get_chat_administrators.return_value = []
 
     lb.db = db
     lb.google = google
     lb.outbox = outbox
     lb.documents = documents
     lb.plebs = plebs
+    lb.strangers = strangers
+    lb.banned = banned
     return lb
 
 
@@ -289,3 +313,25 @@ def _config_is_loaded():
     assert lc.config is not None, "test configuration did not load"
     assert lc.config["leistungschat_id"] == support.LEISTUNGSCHAT_ID
     assert lc.config["chat_id"] == support.DEV_CHAT_ID
+
+
+@pytest.fixture
+def real_db(tmp_path, monkeypatch) -> LeistungsDB:
+    """A LeistungsDB on a real, empty file, with google replaced."""
+    monkeypatch.setitem(
+        lc.config,
+        "sqlite",
+        {"path": str(tmp_path / "test.sqlite")},
+    )
+    monkeypatch.setattr("leistungsbot.leistungs_db.Places", MagicMock())
+    real = LeistungsDB()
+    real.google.getPlaceInfo.return_value = dict(GOOGLE_PLACE_INFO)
+    return real
+
+
+@pytest.fixture
+def live(app, real_db):
+    """The bot on that database, for what is mostly about the data."""
+    app.helper.db = real_db
+    app.db = real_db
+    return app
