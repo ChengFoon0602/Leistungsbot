@@ -85,6 +85,16 @@ KONKURRENZPOLL = Command(
     Access.ADMIN,
 )
 ZUSATZPOLL = Command("zusatzpoll", "Create a new zusatz poll", Access.ADMIN)
+JAHRESPOLL = Command(
+    "jahrespoll",
+    "Let the chat vote for the best location of the year",
+    Access.ADMIN,
+)
+CLOSE_JAHRESPOLL = Command(
+    "close_jahrespoll",
+    "Close that vote and plan the Jahresleistungstag",
+    Access.ADMIN,
+)
 CLOSEPOLL = Command("closepoll", "Close a poll", Access.ADMIN)
 SNEAKY_CLOSEPOLL = Command(
     "sneaky_closepoll",
@@ -93,7 +103,20 @@ SNEAKY_CLOSEPOLL = Command(
 )
 PURGE = Command("purge", "Delete a poll", Access.ADMIN)
 HISTORY = Command("history", "Show past leistungstage")
+SUCHE = Command(
+    "suche",
+    "Have we been there? Without a name, the history as text",
+)
 STATISTIK = Command("statistik", "Show statistics, optionally for one year")
+LEADERBOARD = Command(
+    "leaderboard",
+    "Show who is ahead, optionally for one year",
+)
+NOSHOW = Command(
+    "noshow",
+    "Mark who said yes but did not show up",
+    Access.ADMIN,
+)
 SENDREMINDER = Command(
     "sendreminder",
     "Remind the chat about a poll",
@@ -104,6 +127,21 @@ SWITCHEROO = Command(
     "Move a leistungstag to another location",
     Access.ADMIN,
 )
+
+# --- the verein --------------------------------------------------------
+VORSTAND = Command("vorstand", "Show the Vorstand and the Rechnungsprüfer")
+SET_VORSTAND = Command(
+    "set_vorstand",
+    "Change who is in the Vorstand",
+    Access.ADMIN,
+)
+MITGLIEDER = Command("mitglieder", "List and edit the members", Access.ADMIN)
+MITGLIED = Command(
+    "mitglied",
+    "Add the author of the message you reply to as a member",
+    Access.ADMIN,
+)
+ADMINLOG = Command("adminlog", "Show who did what", Access.ADMIN)
 
 # --- locations ---------------------------------------------------------
 ADD_LOCATION = Command("add_location", "Add a new location recommendation")
@@ -145,17 +183,27 @@ ALL: tuple[Command, ...] = (
     LEISTUNGSPOLL,
     KONKURRENZPOLL,
     ZUSATZPOLL,
+    JAHRESPOLL,
+    CLOSE_JAHRESPOLL,
     CLOSEPOLL,
     SNEAKY_CLOSEPOLL,
     PURGE,
     HISTORY,
+    SUCHE,
     STATISTIK,
+    LEADERBOARD,
     SENDREMINDER,
     SWITCHEROO,
+    NOSHOW,
+    VORSTAND,
+    SET_VORSTAND,
+    MITGLIEDER,
+    MITGLIED,
     ADD_LOCATION,
     REMOVE_LOCATION,
     SHOW_LOCATIONS,
     RATE_LOCATION,
+    ADMINLOG,
     BACKUP,
     BOTLOGS,
     SHOW_IDS,

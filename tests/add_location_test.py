@@ -99,7 +99,11 @@ def test_approving_writes_the_location(app, db, google):
     support.press(app, select)
 
     support.assert_no_dev_error(app)
-    db.addLocation.assert_called_once_with("place-a", "Bar A")
+    db.addLocation.assert_called_once_with(
+        "place-a",
+        "Bar A",
+        support.ADMIN_USER_ID,
+    )
 
 
 def test_duplicate_location_is_reported(app, db):

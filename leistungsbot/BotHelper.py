@@ -6,6 +6,7 @@
 # #############################################################################
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -30,6 +31,8 @@ from telegram_bot_calendar import DetailedTelegramCalendar
 
 from leistungsbot import leistungs_calendar
 from leistungsbot import leistungs_config as lc
+from leistungsbot import mentions
+from leistungsbot import vorschlag
 from leistungsbot.google_place import Places
 from leistungsbot.leistungs_db import LeistungsDB
 from leistungsbot.leistungs_returns import LeistungsReturnCodes
@@ -45,10 +48,24 @@ COMING = 0
 SCRATCH_MAX_AGE = timedelta(days=7)
 
 
+#: The ids `store_to_rand_file` hands out
+SCRATCH_IDS = range(10000, 100001)
+
+
+def is_scratch_id(value) -> bool:
+    """! Whether `value` can be the id of a scratch file
+
+    It comes back from telegram in the data of a button, so it is whatever
+    the client sent, and it ends up in a path and in `pickle.load` (#106).
+    """
+    return type(value) is int and value in SCRATCH_IDS
+
+
 class LeistungsTyp(IntEnum):
     NORMAL = 1
     KONKURENZ = 2
     ZUSATZ = 3
+    JAHRES = 4
 
 
 class Helper:
@@ -94,7 +111,9 @@ class Helper:
     def escape_markdown(self, text: str, markdown_version: int = 2):
         return telebot.formatting.escape_markdown(text)
 
-    def get_full_temp_file(self, file_id: str):
+    def get_full_temp_file(self, file_id: int):
+        if not is_scratch_id(file_id):
+            raise ValueError("not the id of a scratch file")
         return os.path.join(self.temp_dir, str(file_id) + "_leistung")
 
     def get_full_temp_file_handle(self, file_id: str, rw=False):
@@ -112,7 +131,7 @@ class Helper:
         belongs in the presser's `UserContext` in the meantime so
         `process_cancel` can find it. See #97.
         """
-        rand_id = random.randint(10000, 100000)
+        rand_id = random.choice(SCRATCH_IDS)
         with self.get_full_temp_file_handle(rand_id, True) as handle:
             pickle.dump(data, handle)
         return rand_id
@@ -169,9 +188,138 @@ class Helper:
                 logging.debug("could not sweep %s", path, exc_info=True)
         return deleted
 
+    def buttons(self, buttons: list[tuple[str, dict]]):
+        """! A column of inline buttons
+
+        @param buttons (label, callback data). Telegram takes a hundred.
+        """
+        markup = InlineKeyboardMarkup(row_width=1)
+        for label, data in buttons[:100]:
+            markup.add(
+                InlineKeyboardButton(label, callback_data=json.dumps(data)),
+            )
+        return markup
+
+    @contextlib.contextmanager
+    def unchanged_is_fine(self):
+        """! For edits that may turn out to change nothing
+
+        Telegram answers those with an error. They happen when the same
+        buttons are on two messages, and one of them is out of date.
+        """
+        try:
+            yield
+        except ApiTelegramException as error:
+            if "message is not modified" not in error.description:
+                raise
+
+    def reserved_button(self, leistungstag: dict):
+        """! Carries the location too, which a /switcheroo may change"""
+        value = [leistungstag["key"], leistungstag["location"]]
+        return self.buttons([("✅ reserviert", {"🍻reserved": value})])
+
+    def edit_buttons(self, message, markup) -> None:
+        with self.unchanged_is_fine():
+            self.bot.edit_message_reply_markup(
+                message.chat.id,
+                message.message_id,
+                reply_markup=markup,
+            )
+
+    def send_lines(self, chat_id, lines: list[str]) -> None:
+        """! Sends a list, in as many messages as telegram makes it take"""
+        for text in telebot.util.smart_split("\n".join(lines)):
+            self.bot.send_message(chat_id, text)
+
+    def log_action(
+        self,
+        user: telebot.types.User | None,
+        action: str,
+        leistungstag: int | None = None,
+        **details,
+    ) -> None:
+        """! Writes an admin action into the admin log, once it succeeded
+
+        Never raises: what it is about has already happened.
+
+        @param user Who did it, `None` for the scheduler
+        @param action One of `leistungsbot.adminlog`
+        @param details Anything json can hold. Empty ones are left out.
+        """
+        try:
+            self.db.logAction(
+                user.id if user else None,
+                user.full_name if user else None,
+                action,
+                leistungstag,
+                {k: v for k, v in details.items() if v not in (None, [])},
+            )
+        except Exception:
+            logging.exception("could not log %s", action)
+
+    def attendance_keyboard(self, event: int, everybody: bool = False):
+        """! Who was at a leistungstag, to be corrected by pressing
+
+        @param everybody Also offer the members who said no or nothing
+        """
+        buttons = []
+        for member in self.db.getAttendance(event):
+            if not (member["coming"] or member["came"] or everybody):
+                continue
+            mark = "➕"
+            if member["came"]:
+                mark = "✅"
+            elif member["coming"]:
+                mark = "❌"
+            buttons.append(
+                (
+                    f"{mark} {member['name']}",
+                    {"🍻noshow": [event, member["key"]]},
+                ),
+            )
+        # telegram's limit, and the two below have to fit as well
+        buttons = buttons[:98]
+        if not everybody:
+            buttons.append(("➕ Wer aundra woa do", {"🍻noshow_more": event}))
+        buttons.append(("Fertig", {"🍻noshow_done": event}))
+        return self.buttons(buttons)
+
+    def ask_who_came(self, chat_id, leistungstag: dict) -> None:
+        name = self.db.getLocationName(leistungstag["location"])
+        day = leistungstag["date"].strftime(self.dateformat)
+        self.bot.send_message(
+            chat_id,
+            f"Wer woa am {day} in {name} wirklich do? Druck auf jedn, "
+            "der zuagsogt hot und ned kumma is. Woan olle do, "
+            "brauchst nix tuan.",
+            reply_markup=self.attendance_keyboard(leistungstag["key"]),
+        )
+
+    def remind(self, leistungstag: dict, text: str) -> bool:
+        """! Reminds the leistungschat of a poll
+
+        @returns Whether there was anybody left to remind
+        """
+        # a closed poll has nobody left who could still vote
+        if not leistungstag.get("closed"):
+            text = mentions.reminder(self.db, leistungstag, text)
+        if text is None:
+            return False
+        self.bot.send_message(
+            lc.config["leistungschat_id"],
+            text,
+            reply_to_message_id=leistungstag["poll_id"],
+            parse_mode=mentions.PARSE_MODE,
+        )
+        return True
+
     def location_keyboard(self):
+        locations = self.db.getVirgineLocations()
+        if not locations:
+            # telegram turns down a keyboard without buttons
+            return None
         markup = ReplyKeyboardMarkup(row_width=1, one_time_keyboard=True)
-        for location in self.db.getVirgineLocations():
+        for location in locations:
             markup.add(KeyboardButton(location[0]))
         return markup
 
@@ -186,15 +334,48 @@ class Helper:
         return markup
 
     def virgine_location_button(self):
-        markup = InlineKeyboardMarkup(row_width=1)
-        for location in self.db.getVirgineLocations():
-            markup.add(
-                InlineKeyboardButton(
-                    location[0],
-                    callback_data=json.dumps({"🍻location": location[1]}),
-                ),
-            )
-        return markup
+        return self.buttons(
+            [
+                (
+                    (
+                        f"{location['name']} ({location['votes']} 👍)"
+                        if location["votes"]
+                        else location["name"]
+                    ),
+                    {"🍻location": location["key"]},
+                )
+                for location in self.db.getWishlist()
+            ],
+        )
+
+    def upvote_button(self, location_key: int):
+        votes = self.db.getLocationVotes(location_key)
+        return self.buttons(
+            [(f"👍 Do wü i hi ({votes})", {"🍻upvote": location_key})],
+        )
+
+    def suggestion_buttons(self, type: LeistungsTyp, again: bool = False):
+        """! A few locations to start a poll with
+
+        @param again Random ones, somebody did not like the first
+        @returns `None` when there is nothing to suggest
+        """
+        candidates = self.db.getWishlist()
+        if not candidates:
+            return None
+        if again:
+            picks = vorschlag.roll(candidates)
+        else:
+            latest = self.db.getLatest()
+            last = latest and self.db.getLocationInfoByKey(latest["location"])
+            picks = vorschlag.suggest(candidates, last)
+        buttons = [
+            (f"💡 {c['name']}", {"🍻suggest": [c["key"], int(type)]})
+            for c in picks
+        ]
+        if len(candidates) > len(picks):
+            buttons.append(("🎲 Wos aundas", {"🍻suggest_more": int(type)}))
+        return self.buttons(buttons)
 
     def polls_button(self, leistungstage, additional_button=False):
         markup = InlineKeyboardMarkup(row_width=1)
@@ -329,7 +510,7 @@ class Helper:
         return self.leistungstag_type_button("🍻purge_type")
 
     def leistungstag_button(self, key: str, type: int, limit: int = 100):
-        history = self.db.getHistory(type, limit)
+        history = self.db.getHistory(type, limit) or []
         markup = InlineKeyboardMarkup(row_width=1)
         for i in range(len(history)):
             name = (
@@ -413,6 +594,21 @@ class Helper:
         )
         return member.status == "administrator" or member.status == "creator"
 
+    def in_the_leistungschat(self, user_id: int) -> bool:
+        try:
+            member = self.bot.get_chat_member(
+                lc.config["leistungschat_id"],
+                user_id,
+            )
+        except ApiTelegramException as error:
+            # what telegram says about somebody it never saw in there
+            if error.error_code != 400:
+                raise
+            return False
+        if member.status == "restricted":
+            return bool(member.is_member)
+        return member.status in ("creator", "administrator", "member")
+
     def sender_has_permission(self, msg):
         """! Whether the author of `msg` may run an admin command
 
@@ -471,6 +667,10 @@ class Helper:
             question = f'Konkurrenz Leistungstag {count}: am {date_str} in "{location}"'
         elif type == LeistungsTyp.ZUSATZ:
             question = f'Leistungstag Zusatztermin {count}: am {date_str} in "{location}"'
+        elif type == LeistungsTyp.JAHRES:
+            question = (
+                f'Jahresleistungstag {count}: am {date_str} in "{location}"'
+            )
         else:
             question = "Keine Ahnung wos wia grad polln..."
         poll_message = self.bot.send_poll(
@@ -501,7 +701,6 @@ class Helper:
                 int(type),
                 telegram_poll_id=poll_message.poll.id,
             )
-            self.db.setLocationVisitedState(location, True)
             self.bot.pin_chat_message(chat_id, poll_message.message_id)
 
     def send_location_info(self, chat_id, place_id, reply_markup=None):
@@ -524,11 +723,17 @@ class Helper:
             self.approve_location_button(rand_id, index),
         )
 
-    def add_location(self, rand_id, index) -> LeistungsReturnCodes:
+    def add_location(
+        self,
+        rand_id,
+        index,
+        added_by: int | None = None,
+    ) -> LeistungsReturnCodes:
         data = self.load_from_rand_file(rand_id)
         return self.db.addLocation(
             data[index]["place_id"],
             data[index]["name"],
+            added_by,
         )
 
     def backup_filename(self, now: datetime = None) -> str:
@@ -564,11 +769,16 @@ class Helper:
             path.unlink(missing_ok=True)
         return name
 
-    def remove_location(self, locationname):
+    def remove_location(self, locationname) -> bool:
+        """! @returns Whether there is a location of that name"""
         key = self.db.getLocationKey(locationname)
+        if key is None:
+            return False
         self.db.removeLocation(key)
+        return True
 
     def publish_leistungstag(self, rand_id):
+        """! @returns What was published, as (location, type, date)"""
         vals = self.load_from_rand_file(rand_id)
         self.send_leistungstag(
             lc.config["leistungschat_id"],
@@ -577,6 +787,7 @@ class Helper:
             vals[2],
             False,
         )
+        return vals
 
     def get_rand_len(self, rand_id):
         return len(self.peak_from_rand_file(rand_id))
@@ -642,6 +853,9 @@ class Helper:
             chat_id,
             message,
             parse_mode="MarkdownV2",
+            reply_markup=(
+                None if info["visited"] else self.upvote_button(location_key)
+            ),
         )
 
     def send_purge_info(self, chat_id, leistungstag_key: int):
@@ -685,7 +899,6 @@ class Helper:
             )
         except BaseException:
             pass
-        self.db.setLocationVisitedStateKey(ld["location"], False)
         self.db.removeLeistungstag(leistungstag_key)
         return res
 
@@ -726,7 +939,12 @@ class Helper:
             )
 
         try:
-            self.bot.reply_to(message, f"An error occurred!\nError: {error}")
+            # Not what went wrong: that goes to the devs. An exception has
+            # paths and other insides in it, and the sender may be anybody.
+            self.bot.reply_to(
+                message,
+                "An error occurred! De Devs wissn scho Bescheid.",
+            )
         except Exception:
             logging.exception("could not tell the user about the error")
 

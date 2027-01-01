@@ -159,6 +159,10 @@ def db() -> MagicMock:
     db.getHistory.return_value = [make_leistungstag()]
     db.getOpenLeistungsTag.return_value = [make_leistungstag()]
     db.getLeistungstag.side_effect = lambda key: make_leistungstag(key=key)
+    # without suggestions, so that the keyboards stay predictable
+    db.getWishlist.return_value = []
+    db.getMissingVoters.return_value = None
+    db.getParticipants.return_value = None
     db.getLeistungsTags.return_value = [make_leistungstag()]
     db.getLeistungstageByDate.return_value = [make_leistungstag()]
     db.getLeistungstagByNumber.side_effect = lambda number: make_leistungstag(
@@ -261,10 +265,14 @@ def app(monkeypatch, db, google, tmp_path):
     # check aimed at the bot instead of at the presser passes for anyone.
     # Everybody is an admin unless a test says otherwise, the bot included.
     plebs: set[int] = set()
+    # And who is not in it at all.
+    strangers: set[int] = set()
     record = recorder("get_chat_member")
 
     def chat_member(chat_id, user_id):
         record(chat_id, user_id)
+        if user_id in strangers:
+            return MagicMock(status="left")
         return MagicMock(
             status="member" if user_id in plebs else "administrator",
         )
@@ -277,6 +285,7 @@ def app(monkeypatch, db, google, tmp_path):
     lb.outbox = outbox
     lb.documents = documents
     lb.plebs = plebs
+    lb.strangers = strangers
     return lb
 
 
@@ -296,3 +305,25 @@ def _config_is_loaded():
     assert lc.config is not None, "test configuration did not load"
     assert lc.config["leistungschat_id"] == support.LEISTUNGSCHAT_ID
     assert lc.config["chat_id"] == support.DEV_CHAT_ID
+
+
+@pytest.fixture
+def real_db(tmp_path, monkeypatch) -> LeistungsDB:
+    """A LeistungsDB on a real, empty file, with google replaced."""
+    monkeypatch.setitem(
+        lc.config,
+        "sqlite",
+        {"path": str(tmp_path / "test.sqlite")},
+    )
+    monkeypatch.setattr("leistungsbot.leistungs_db.Places", MagicMock())
+    real = LeistungsDB()
+    real.google.getPlaceInfo.return_value = dict(GOOGLE_PLACE_INFO)
+    return real
+
+
+@pytest.fixture
+def live(app, real_db):
+    """The bot on that database, for what is mostly about the data."""
+    app.helper.db = real_db
+    app.db = real_db
+    return app

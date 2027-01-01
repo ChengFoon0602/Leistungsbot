@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 
 from leistungsbot.BotHelper import LeistungsTyp
@@ -55,7 +56,14 @@ class LocationHandlers:
 
     def remove_location(self, message):
         try:
-            self.helper.remove_location(message.text)
+            if not self.helper.remove_location(message.text):
+                self.bot.reply_to(message, "De Location kenn i ned.")
+                return
+            self.helper.log_action(
+                message.from_user,
+                "remove_location",
+                location=message.text,
+            )
             self.bot.reply_to(message, "Hab de location murz destroyed!")
         except Exception as error:
             self.helper.report_error(message, error)
@@ -83,20 +91,7 @@ class LocationHandlers:
                     max_results=1,
                     before=datetime.now(),
                 )[0]
-                self.helper.send_location_info2(
-                    message.chat.id,
-                    leistungstag["location"],
-                )
-                self.helper.bot.send_message(
-                    message.chat.id,
-                    "Wiafü Monde wüst erm geben?",
-                    reply_markup=self.helper.rating_keyboard(),
-                )
-                self.bot.set_state(
-                    message.from_user.id,
-                    LeistungsState.rateLocation,
-                    message.chat.id,
-                )
+                self.start_rating(message, message.chat.id, leistungstag)
         except Exception as error:
             self.helper.report_error(message, error)
 
@@ -111,19 +106,22 @@ class LocationHandlers:
                 )
                 return
             rating = self.helper.get_rating(message.text)
-            leistungstag = self.helper.db.getLeistungsTags(
-                LeistungsTyp.NORMAL,
-                max_results=1,
-                before=datetime.now(),
-            )[0]
-            self.helper.db.addUser(message.from_user.id, message.chat.id)
+            # the one that was asked about, see `start_rating`
+            leistungstag = self.context_of(message).rating
+            if self.is_a_stranger(message.from_user, message.chat.id):
+                self.bot.delete_state(message.from_user.id)
+                return
+            self.helper.db.rememberMember(
+                message.from_user.id,
+                message.from_user.full_name,
+            )
             try:
                 self.helper.db.rateLocationKey(
                     leistungstag["location"],
                     message.from_user.id,
                     rating,
                 )
-            except BaseException:
+            except sqlite3.IntegrityError:
                 self.bot.send_message(
                     message.chat.id,
                     "WAHLBETRUG!! Du host schomoi obgstimmt.",
@@ -134,13 +132,55 @@ class LocationHandlers:
 
     def show_locations(self, message):
         try:
+            markup = self.helper.virgine_location_button()
+            if not markup.keyboard:
+                # telegram turns down a keyboard without buttons
+                self.bot.reply_to(
+                    message,
+                    "De Listn is laa. Wast wos? /add_location",
+                )
+                return
             self.bot.reply_to(
                 message,
                 "Des san de nächsten Locations",
-                reply_markup=self.helper.virgine_location_button(),
+                reply_markup=markup,
             )
         except Exception as error:
             self.helper.report_error(message, error)
+
+    def is_a_stranger(self, user, chat_id) -> bool:
+        """! Whether somebody is not in the leistungschat, and tells them
+
+        The bot answers anybody who writes to it, but what people think of
+        the locations is up to the group. Having an opinion also makes one a
+        member, whom the reminders then call by name in the group.
+        """
+        if self.helper.in_the_leistungschat(user.id):
+            return False
+        self.bot.send_message(
+            chat_id,
+            "Des is nur für Leit ausm Leistungschat.",
+        )
+        return True
+
+    def press_upvote(self, call, key) -> bool:
+        db = self.helper.db
+        if self.is_a_stranger(call.from_user, call.message.chat.id):
+            # the button stays for those who may
+            return True
+        if db.getLocationInfoByKey(key) is None:
+            self.bot.send_message(
+                call.message.chat.id,
+                "Des Lokal gibts nimma auf da Listn.",
+            )
+            return False
+        member = db.rememberMember(
+            call.from_user.id,
+            call.from_user.full_name,
+        )
+        db.toggleLocationVote(key, member)
+        self.helper.edit_buttons(call.message, self.helper.upvote_button(key))
+        return True
 
     def process_search_location(self, update, chat_id, query):
         """! Runs a google search and offers what came back

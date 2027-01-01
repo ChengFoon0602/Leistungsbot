@@ -53,6 +53,7 @@ TITLES = {
     1: "Leistungstag",
     2: "Konkurrenz Leistungstag",
     3: "Leistungstag Zusatztermin",
+    4: "Jahresleistungstag",
 }
 
 DEFAULT_TITLE = "Leistungstag"

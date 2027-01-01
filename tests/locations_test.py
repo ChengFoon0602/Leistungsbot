@@ -13,12 +13,14 @@ commands around it.
 
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import MagicMock
 
 import pytest
 
 from tests import support
 from tests.fixtures import LOCATION_A
+from tests.fixtures import LOCATION_B
 from tests.fixtures import make_leistungstag
 
 STRANGER = "hackl"
@@ -27,7 +29,12 @@ STRANGER = "hackl"
 # --- /show_locations ----------------------------------------------------
 
 
-def test_show_locations_lists_the_unvisited_ones(app):
+def test_show_locations_lists_the_unvisited_ones(app, db):
+    db.getWishlist.return_value = [
+        {**LOCATION_A, "votes": 0},
+        {**LOCATION_B, "votes": 0},
+    ]
+
     support.send_command(app, "/show_locations")
 
     support.assert_said(app, "Des san de nächsten Locations")
@@ -39,7 +46,7 @@ def test_show_locations_lists_the_unvisited_ones(app):
 
 
 def test_show_locations_survives_a_broken_database(app, db):
-    db.getVirgineLocations.side_effect = RuntimeError("no database")
+    db.getWishlist.side_effect = RuntimeError("no database")
 
     support.send_command(app, "/show_locations")
 
@@ -82,13 +89,22 @@ def test_naming_a_location_removes_it(app, db):
     support.assert_said(app, "murz destroyed")
 
 
-def test_removing_an_unknown_location_is_reported(app, db):
+def test_a_failure_to_remove_is_reported(app, db):
     db.removeLocation.side_effect = RuntimeError("no such location")
+    support.send_command(app, "/remove_location")
+
+    support.send_command(app, LOCATION_A["name"])
+
+    support.assert_said(app, "Hi Devs")
+
+
+def test_removing_something_that_is_not_there_says_so(app, db):
     support.send_command(app, "/remove_location")
 
     support.send_command(app, "Nicht Existent")
 
-    support.assert_said(app, "Hi Devs")
+    db.removeLocation.assert_not_called()
+    support.assert_said(app, "kenn i ned")
 
 
 # --- /rate_location -----------------------------------------------------
@@ -172,7 +188,7 @@ def test_every_choice_reads_back_as_what_it_shows(app):
 
 
 def test_rating_twice_is_called_out(private, db):
-    db.rateLocationKey.side_effect = RuntimeError("already voted")
+    db.rateLocationKey.side_effect = sqlite3.IntegrityError("twice")
     rate_command(private)
 
     support.send_command(

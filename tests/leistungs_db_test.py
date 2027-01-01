@@ -74,11 +74,16 @@ def test_a_new_file_gets_the_whole_schema(db):
     tables, views = db.getTables()
 
     assert tables == [
+        "admin_log",
         "leistungstag",
         "location_rating",
+        "location_votes",
         "locations",
         "members",
+        "nomination_options",
+        "nominations",
         "participants",
+        "roles",
     ]
     assert views == [
         "events",
@@ -151,10 +156,34 @@ def test_visited_splits_the_lists(db):
     add_location(db, "Bar A", "place-a")
     add_location(db, "Bar B", "place-b")
 
-    db.setLocationVisitedState("Bar A", True)
+    add_leistungstag(db)
 
     assert db.getVisitedLocations() == [["Bar A", 1]]
     assert db.getVirgineLocations() == [["Bar B", 2]]
+
+
+def test_purging_one_of_two_visits_leaves_the_location_visited(db):
+    """The flag used to be cleared with the first one (#58)."""
+    key = add_location(db)
+    first = add_leistungstag(db, poll_id=1)
+    second = add_leistungstag(db, poll_id=2)
+
+    db.removeLeistungstag(first)
+    assert db.getLocationInfoByKey(key)["visited"] == 1
+
+    db.removeLeistungstag(second)
+    assert db.getLocationInfoByKey(key)["visited"] == 0
+
+
+def test_a_closed_down_location_is_not_offered(db):
+    key = add_location(db)
+
+    db.setLocationClosedDown(key, True)
+    assert db.getVirgineLocations() is None
+    assert [row["closed_down"] for row in db.getLocations()] == [1]
+
+    db.setLocationClosedDown(key, False)
+    assert db.getVirgineLocations() == [["Bar A", key]]
 
 
 def test_a_location_can_be_removed(db):
@@ -172,7 +201,6 @@ def test_a_user_round_trips(db):
     db.addUser(42, 100)
 
     assert db.getUserKey(42) == 1
-    assert db.getUserScore(42) == 0
 
 
 def test_adding_a_user_twice_updates_instead_of_failing(db):
@@ -181,15 +209,6 @@ def test_adding_a_user_twice_updates_instead_of_failing(db):
     db.addUser(42, 101)
 
     assert len(db.getUsers()) == 1
-
-
-def test_a_score_can_be_set(db):
-    db.addUser(42)
-
-    db.setUserScore(42, 7)
-    db.increaseUserScore(42, 3)
-
-    assert db.getUserScore(42) == 10
 
 
 # ────────────────────────────────── ratings ─────────────────────────────────
@@ -383,7 +402,6 @@ def test_switching_moves_the_leistungstag(db):
     a = add_location(db, "Bar A", "place-a")
     b = add_location(db, "Bar B", "place-b")
     key = add_leistungstag(db, "Bar A")
-    db.setLocationVisitedState("Bar A", True)
 
     db.switchLeistungstagLocation(key, a, b)
 

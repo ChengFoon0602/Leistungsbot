@@ -204,7 +204,6 @@ def test_publishing_stores_the_leistungstag(app, db):
     assert type_ == int(LeistungsTyp.NORMAL)
     assert date.weekday() == 1
 
-    db.setLocationVisitedState.assert_called_once_with("Bar A", True)
     app.bot.pin_chat_message.assert_called_once_with(
         support.LEISTUNGSCHAT_ID,
         POLL_MESSAGE_ID,

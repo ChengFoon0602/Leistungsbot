@@ -31,6 +31,10 @@ from enum import auto
 from pathlib import Path
 
 from leistungsbot import leistungs_config as lc
+from leistungsbot.db_locations import VISITED
+from leistungsbot.db_locations import LocationTables
+from leistungsbot.db_members import CAME
+from leistungsbot.db_members import MemberTables
 from leistungsbot.google_place import Places
 from leistungsbot.leistungs_returns import LeistungsReturnCodes
 
@@ -41,6 +45,11 @@ SCHEMA = Path(__file__).parent / "schema.sql"
 #: adds whatever is missing. (table, column, declaration)
 ADDED_COLUMNS = (
     ("members", "name", "TEXT"),
+    ("locations", "closed_down", "INTEGER NOT NULL DEFAULT 0"),
+    ("locations", "added_by", "INTEGER"),
+    ("locations", "added_at", "TIMESTAMP"),
+    ("leistungstag", "reserved", "INTEGER NOT NULL DEFAULT 0"),
+    ("participants", "attended", "INTEGER"),
     ("leistungstag", "telegram_poll_id", "TEXT"),
     ("participants", "coming", "INTEGER NOT NULL DEFAULT 1"),
 )
@@ -71,7 +80,7 @@ class Change(Enum):
     REMOVED = auto()
 
 
-class LeistungsDB:
+class LeistungsDB(MemberTables, LocationTables):
     def __init__(self):
         self.google = Places()
         self.connections = threading.local()
@@ -248,24 +257,6 @@ class LeistungsDB:
         )
         return self.convert(cursor.fetchone(), True)
 
-    def getUserScore(self, user_id: int):
-        cursor = self.cursor()
-        cursor.execute(
-            'SELECT "score" FROM "members" WHERE "user_id" = ?;',
-            (user_id,),
-        )
-        return self.convert(cursor.fetchone(), True)
-
-    def setUserScore(self, user_id: int, score: int):
-        cursor = self.cursor()
-        cursor.execute(
-            'UPDATE "members" SET "score" = ? WHERE "user_id" = ?;',
-            (score, user_id),
-        )
-
-    def increaseUserScore(self, user_id: int, value: int):
-        self.setUserScore(user_id, self.getUserScore(user_id) + value)
-
     def removeUser(self, user_id: int):
         cursor = self.cursor()
         cursor.execute(
@@ -275,7 +266,13 @@ class LeistungsDB:
 
     # ─────────────────────────────── locations ──────────────────────────────
 
-    def addLocation(self, place_id: str, name: str) -> LeistungsReturnCodes:
+    def addLocation(
+        self,
+        place_id: str,
+        name: str,
+        added_by: int | None = None,
+    ) -> LeistungsReturnCodes:
+        """! @param added_by The telegram user who suggested it"""
         info = self.google.getPlaceInfo(place_id)
         cursor = self.cursor()
         retry = True
@@ -286,8 +283,9 @@ class LeistungsDB:
             try:
                 cursor.execute(
                     'INSERT INTO "locations" ("name", "google-place-id", '
-                    '"lat", "lng", "address", "phone", "url") '
-                    "VALUES (?, ?, ?, ?, ?, ?, ?);",
+                    '"lat", "lng", "address", "phone", "url", '
+                    '"added_by", "added_at") '
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
                     (
                         name,
                         place_id,
@@ -300,6 +298,8 @@ class LeistungsDB:
                         info.get("formatted_address", None),
                         info.get("international_phone_number", None),
                         info.get("url", None),
+                        added_by,
+                        datetime.now(),
                     ),
                 )
                 retry = False
@@ -315,7 +315,14 @@ class LeistungsDB:
 
     def removeLocation(self, key):
         cursor = self.cursor()
-        cursor.execute('DELETE FROM "locations" WHERE "key" = ?;', (key,))
+        with self.mydb:
+            cursor.execute("BEGIN IMMEDIATE;")
+            # the votes refer to it, so they have to go first
+            cursor.execute(
+                'DELETE FROM "location_votes" WHERE "location" = ?;',
+                (key,),
+            )
+            cursor.execute('DELETE FROM "locations" WHERE "key" = ?;', (key,))
 
     def getAllLocations(self):
         cursor = self.cursor()
@@ -341,43 +348,49 @@ class LeistungsDB:
     def getVisitedLocations(self):
         cursor = self.cursor()
         cursor.execute(
-            'SELECT "name", "key" FROM "locations" WHERE "visited" = 1;',
+            f'SELECT "name", "key" FROM "locations" WHERE {VISITED};',
         )
         return self.convert(cursor.fetchall())
 
     def getVirgineLocations(self):
         cursor = self.cursor()
         cursor.execute(
-            'SELECT "name", "key" FROM "locations" WHERE "visited" = 0 '
+            f'SELECT "name", "key" FROM "locations" WHERE NOT {VISITED} '
+            'AND "closed_down" = 0 '
             'ORDER BY "name" DESC;',
         )
         return self.convert(cursor.fetchall())
 
     def getLocationInfo(self, location_name):
-        cursor = self.cursor(dictionary=True)
-        cursor.execute(
-            'SELECT * FROM "locations" WHERE "name" = ?;',
-            (location_name,),
-        )
-        return self.convert(cursor.fetchone(), True)
+        return self.getLocationInfoByKey(self.getLocationKey(location_name))
 
     def getLocationInfoByKey(self, key: int):
         cursor = self.cursor(dictionary=True)
         cursor.execute('SELECT * FROM "locations" WHERE "key" = ?;', (key,))
-        return self.convert(cursor.fetchone(), True)
+        info = self.convert(cursor.fetchone(), True)
+        if info:
+            # the column of that name is what older versions wrote
+            info["visited"] = cursor.execute(
+                f'SELECT {VISITED} FROM "locations" WHERE "key" = ?;',
+                (key,),
+            ).fetchone()[0]
+        return info
 
-    def setLocationVisitedState(self, location_name, visited=True):
-        cursor = self.cursor()
-        cursor.execute(
-            'UPDATE "locations" SET "visited" = ? WHERE "name" = ?;',
-            (int(visited), location_name),
-        )
+    def getLocations(self) -> list[dict]:
+        """! Every location, visited or not"""
+        cursor = self.cursor(dictionary=True)
+        cursor.execute('SELECT * FROM "locations" ORDER BY "name";')
+        return self.convert(cursor.fetchall()) or []
 
-    def setLocationVisitedStateKey(self, location_key, visited=True):
-        cursor = self.cursor()
-        cursor.execute(
-            'UPDATE "locations" SET "visited" = ? WHERE "key" = ?;',
-            (int(visited), location_key),
+    def setLocationClosedDown(self, key: int, closed_down: bool) -> None:
+        """! Whether a location is out of business
+
+        Marked rather than removed: the history points at the ones that
+        were visited, and google has been wrong before.
+        """
+        self.cursor().execute(
+            'UPDATE "locations" SET "closed_down" = ? WHERE "key" = ?;',
+            (int(closed_down), key),
         )
 
     # ──────────────────────────────── ratings ───────────────────────────────
@@ -622,29 +635,21 @@ class LeistungsDB:
     ) -> None:
         cursor = self.cursor()
         cursor.execute(
-            'UPDATE "leistungstag" SET "location" = ? WHERE "key" = ?;',
-            (new_location_id, lt_id),
-        )
-        cursor.execute(
-            'UPDATE "locations" SET "visited" = '
-            '(SELECT COUNT(*) > 0 FROM "leistungstag" WHERE "location" = ?) '
+            # the table was booked at the other place
+            'UPDATE "leistungstag" SET "location" = ?, "reserved" = 0 '
             'WHERE "key" = ?;',
-            (old_location_id, old_location_id),
-        )
-        cursor.execute(
-            'UPDATE "locations" SET "visited" = 1 WHERE "key" = ?;',
-            (new_location_id,),
+            (new_location_id, lt_id),
         )
         self.announce(Change.UPDATED, self.getLeistungstag(lt_id))
 
     # ────────────────────────────── participants ────────────────────────────
 
     def getParticipants(self, leistungstag_key: int):
-        """! The members who said they are coming"""
+        """! The members who said they are coming, or who did come"""
         cursor = self.cursor()
         cursor.execute(
-            'SELECT "member" FROM "participants" '
-            'WHERE "event" = ? AND "coming" = 1;',
+            'SELECT "member" FROM "participants" "p" '
+            f'WHERE "event" = ? AND {CAME};',
             (leistungstag_key,),
         )
         return self.convert(cursor.fetchall())
@@ -682,26 +687,17 @@ class LeistungsDB:
             ).fetchone()
             if event is None:
                 return False
-            cursor.execute(
-                'INSERT INTO "members" ("user_id", "name", "joined") '
-                'VALUES (?, ?, ?) ON CONFLICT ("user_id") '
-                'DO UPDATE SET "name" = excluded."name";',
-                (user_id, name, datetime.now()),
-            )
-            member = cursor.execute(
-                'SELECT "key" FROM "members" WHERE "user_id" = ?;',
-                (user_id,),
-            ).fetchone()
+            member = self.rememberMember(user_id, name)
             cursor.execute(
                 'DELETE FROM "participants" '
                 'WHERE "event" = ? AND "member" = ?;',
-                (event[0], member[0]),
+                (event[0], member),
             )
             if coming is not None:
                 cursor.execute(
                     'INSERT INTO "participants" ("member", "event", "coming") '
                     "VALUES (?, ?, ?);",
-                    (member[0], event[0], int(coming)),
+                    (member, event[0], int(coming)),
                 )
         return True
 
